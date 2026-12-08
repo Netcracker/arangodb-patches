@@ -1,12 +1,15 @@
-name: Build and Publish ArangoDB Docker Image
+name: Package and Publish ArangoDB Docker Image
 
 on:
   workflow_dispatch:
     inputs:
       arango-tag:
-        description: "ArangoDB version tag to build the image"
+        description: "ArangoDB upstream tag (sets ARANGO_VERSION in the image)"
         required: true
-        default: "3.11.14"
+        default: "v3.11.14.6"
+      dist-image:
+        description: "Prebuilt dist image from Oskar, e.g. ghcr.io/<org>/arangodb-build:v3.11.14.6-p1a2b3c4"
+        required: true
       tag:
         description: "Tag for the Docker image"
         required: true
@@ -24,7 +27,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build & Publish ArangoDB Image
+      - name: Package & Publish ArangoDB Image
         uses: netcracker/qubership-workflow-hub/actions/docker-action@main
         with:
           ref: ${{ github.ref }}
@@ -33,6 +36,7 @@ jobs:
           tags: "${{ inputs.tag }}"
           build-args: |
             TAG=${{ inputs.arango-tag }}
+            BUILD_IMAGE=${{ inputs.dist-image }}
           dry-run: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

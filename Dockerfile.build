@@ -1,0 +1,84 @@
+# syntax=docker/dockerfile:1
+################################################################
+# ArangoDB compile stage (run by Oskar, pushed to the registry).
+#
+# Clones upstream ArangoDB at TAG, applies patches/ on top,
+# compiles and stages the install tree at /opt/arangodb-dist,
+# and records provenance in /opt/arangodb-dist/build-info.json.
+#
+# The result is a small intermediate "dist" image (install tree
+# only, no toolchain, no source) consumed by Dockerfile via
+# COPY --from.
+#
+# Requires BuildKit (default in Docker 23+). The compiler cache lives in a
+# BuildKit cache mount, so rebuilding after a patch/TAG change only
+# recompiles what changed. Optional: --build-arg JOBS=<n> to cap parallel
+# compile jobs (each needs ~2-3 GB RAM; default = nproc).
+#
+#   docker build -f Dockerfile.build \
+#     --build-arg TAG=v3.11.14.6 \
+#     --build-arg PATCH_SET=<sha of this repo> \
+#     -t <registry>/<org>/arangodb-build:<upstream-tag>-p<sha7> .
+#   docker push <registry>/<org>/arangodb-build:<upstream-tag>-p<sha7>
+################################################################
+ARG TAG=v3.11.14.6
+FROM debian:12 AS builder
+ARG TAG
+# SHA of this (arangodb-patches) repo; recorded in build-info.json
+ARG PATCH_SET=unknown
+# Parallel compile jobs; empty = nproc
+ARG JOBS=
+
+# 1. Install build dependencies
+RUN apt-get update && apt-get install --no-install-recommends -y \
+  build-essential cmake ccache \
+  clang-16 lld-16 llvm-16 libomp-16-dev \
+  libopenblas-dev libssl-dev \
+  python3 python3-clang-16 libabsl-dev \
+  git-core wget unzip tar nodejs npm && \
+  npm install -g yarn && apt-get clean -y
+
+# 2. Clone ArangoDB
+RUN git clone --branch ${TAG} --depth 1 --recurse-submodules \
+  https://github.com/arangodb/arangodb.git /opt/arangodb/src
+
+# 3. Apply patches (alphabetical order; prefix names with NNNN- to control)
+COPY patches /opt/arangodb/src/patches
+RUN cd /opt/arangodb/src && \
+  for p in patches/*.patch; do \
+    [ -e "$p" ] || continue; \
+    echo "Applying $p…"; \
+    git apply -p1 --ignore-space-change --ignore-whitespace "$p"; \
+  done
+
+# 4. Build and install into DESTDIR (make + ccache; cache persists across builds)
+#    Note: do not use the Ninja generator - bundled libunwind uses $(MAKE).
+ENV CCACHE_DIR=/ccache CCACHE_MAXSIZE=10G
+RUN --mount=type=cache,target=/ccache \
+  mkdir /opt/arangodb/build && cd /opt/arangodb/build && \
+  cmake /opt/arangodb/src \
+    -DCMAKE_C_COMPILER=/usr/bin/clang-16 \
+    -DCMAKE_CXX_COMPILER=/usr/bin/clang++-16 \
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DUSE_FAIL_ON_WARNINGS=off \
+    -DUSE_GOOGLE_TESTS=off \
+    -DUSE_MAINTAINER_MODE=off \
+    -DUSE_JEMALLOC=Off \
+    -DCMAKE_C_FLAGS='-w -std=c11 -fopenmp' \
+    -DCMAKE_CXX_FLAGS='-w -std=c++17 -fopenmp' && \
+  make -j"${JOBS:-$(nproc)}" install DESTDIR=/opt/arangodb-dist && \
+  ccache -s
+
+# 5. Record build info (upstream tag/sha, patch set, time)
+RUN printf '{"upstreamTag":"%s","upstreamSha":"%s","patchSet":"%s","builtAt":"%s"}\n' \
+    "${TAG}" "$(git -C /opt/arangodb/src rev-parse HEAD)" "${PATCH_SET}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    > /opt/arangodb-dist/build-info.json
+
+################################################################
+# Slim dist image: staged install tree only
+################################################################
+FROM debian:12-slim AS dist
+COPY --from=builder /opt/arangodb-dist /opt/arangodb-dist
