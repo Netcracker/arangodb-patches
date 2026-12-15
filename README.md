@@ -9,6 +9,8 @@ upstream source at a pinned tag + our patches (security fixes, custom features).
 |---|---|
 | `patches/` | `*.patch` applied on top of the upstream tag, in alphabetical order. Prefix names with `NNNN-` to control order. |
 | `Dockerfile.build` | **Compile stage (Oskar).** Clones upstream at `TAG`, applies `patches/`, compiles with clang-16, stages the install tree in `/opt/arangodb-dist/` and writes `build-info.json`. Pushed to the registry as a slim intermediate *dist* image (install tree only, no toolchain). |
+| `build-arangodb.sh` | The compile commands (cmake + make + `build-info.json`), shared by `Dockerfile.build` and CI. Do not switch to the Ninja generator (bundled libunwind uses `$(MAKE)`). |
+| `.github/workflows/build-dist.yml` | **Compile on a GitHub-hosted runner.** Stops `make` before the 6 h job limit, saves ccache, and is re-run until the build finishes; then pushes the dist image to ghcr.io. See "Compiling on GitHub Actions". |
 | `Dockerfile` | **Packaging stage (GitHub Actions, `build.yml`).** No compilation: assembles the runtime image from the dist image via `COPY --from`. |
 | `docker-entrypoint.sh`, `docker-foxx.sh` | Runtime scripts; image layout matches the official ArangoDB image so the operator can use it as a drop-in base. |
 
@@ -24,6 +26,12 @@ upstream source at a pinned tag + our patches (security fixes, custom features).
    docker push <registry>/<org>/arangodb-build:v3.11.14.6-p<sha7>
    ```
 3. **Package (GitHub Actions)** — run `build.yml` (workflow_dispatch) with `dist-image` set to the step 2 ref and the final image `tag` (e.g. `3.11.14.6-nc1a2b3c4`).
+
+## Compiling on GitHub Actions
+
+Run `build-dist.yml` (workflow_dispatch). A cold build does not fit in one 6 h job on a standard runner, so the compile is stopped by `build-timeout` (default `300m`), ccache is saved with `actions/cache`, and the run is marked "not finished". **Re-run the workflow** until it reports a finished build; that run packages and pushes `ghcr.io/<owner>/arangodb-build:<tag>-p<sha7>`. Then run `build.yml` with that image as `dist-image`.
+
+Limits: the cache is capped at 10 GB per repo and evicted after 7 days unused, so re-runs must follow each other reasonably closely.
 
 ## Versioning
 

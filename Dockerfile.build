@@ -15,6 +15,9 @@
 # recompiles what changed. Optional: --build-arg JOBS=<n> to cap parallel
 # compile jobs (each needs ~2-3 GB RAM; default = nproc).
 #
+# The compile commands live in build-arangodb.sh (shared with the CI
+# workflow build-dist.yml, which runs the "prep" stage with docker run).
+#
 #   docker build -f Dockerfile.build \
 #     --build-arg TAG=v3.11.14.6 \
 #     --build-arg PATCH_SET=<sha of this repo> \
@@ -22,12 +25,12 @@
 #   docker push <registry>/<org>/arangodb-build:<upstream-tag>-p<sha7>
 ################################################################
 ARG TAG=v3.11.14.6
-FROM debian:12 AS builder
+
+################################################################
+# prep: toolchain + patched upstream source (no compilation)
+################################################################
+FROM debian:12 AS prep
 ARG TAG
-# SHA of this (arangodb-patches) repo; recorded in build-info.json
-ARG PATCH_SET=unknown
-# Parallel compile jobs; empty = nproc
-ARG JOBS=
 
 # 1. Install build dependencies
 RUN apt-get update && apt-get install --no-install-recommends -y \
@@ -51,31 +54,28 @@ RUN cd /opt/arangodb/src && \
     git apply -p1 --ignore-space-change --ignore-whitespace "$p"; \
   done
 
-# 4. Build and install into DESTDIR (make + ccache; cache persists across builds)
-#    Note: do not use the Ninja generator - bundled libunwind uses $(MAKE).
-ENV CCACHE_DIR=/ccache CCACHE_MAXSIZE=10G
-RUN --mount=type=cache,target=/ccache \
-  mkdir /opt/arangodb/build && cd /opt/arangodb/build && \
-  cmake /opt/arangodb/src \
-    -DCMAKE_C_COMPILER=/usr/bin/clang-16 \
-    -DCMAKE_CXX_COMPILER=/usr/bin/clang++-16 \
-    -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-    -DCMAKE_INSTALL_PREFIX=/usr \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DUSE_FAIL_ON_WARNINGS=off \
-    -DUSE_GOOGLE_TESTS=off \
-    -DUSE_MAINTAINER_MODE=off \
-    -DUSE_JEMALLOC=Off \
-    -DCMAKE_C_FLAGS='-w -std=c11 -fopenmp' \
-    -DCMAKE_CXX_FLAGS='-w -std=c++17 -fopenmp' && \
-  make -j"${JOBS:-$(nproc)}" install DESTDIR=/opt/arangodb-dist && \
-  ccache -s
+# ccache settings. Sloppiness lets cached results be reused after a fresh
+# clone (new file mtimes); the cache is still keyed on file contents.
+ENV CCACHE_DIR=/ccache \
+    CCACHE_MAXSIZE=8G \
+    CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime
+COPY build-arangodb.sh /usr/local/bin/build-arangodb.sh
+RUN chmod +x /usr/local/bin/build-arangodb.sh
 
-# 5. Record build info (upstream tag/sha, patch set, time)
-RUN printf '{"upstreamTag":"%s","upstreamSha":"%s","patchSet":"%s","builtAt":"%s"}\n' \
-    "${TAG}" "$(git -C /opt/arangodb/src rev-parse HEAD)" "${PATCH_SET}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    > /opt/arangodb-dist/build-info.json
+################################################################
+# builder: compile and install into /opt/arangodb-dist
+################################################################
+FROM prep AS builder
+ARG TAG
+# SHA of this (arangodb-patches) repo; recorded in build-info.json
+ARG PATCH_SET=unknown
+# Parallel compile jobs; empty = nproc
+ARG JOBS=
+
+# 4. Build, install into DESTDIR and write build-info.json
+#    (ccache persists across builds in a BuildKit cache mount)
+RUN --mount=type=cache,target=/ccache \
+  build-arangodb.sh
 
 ################################################################
 # Slim dist image: staged install tree only
