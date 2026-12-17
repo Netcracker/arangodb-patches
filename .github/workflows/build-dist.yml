@@ -1,0 +1,122 @@
+name: Compile ArangoDB dist image
+
+# Compiles patched ArangoDB on a standard GitHub-hosted runner (public repo:
+# 4 vCPU / 16 GB). A cold build can exceed the 6 h job limit, so the compile
+# is stopped by a timeout, ccache is saved, and the workflow is simply re-run
+# until the build finishes. Only a finished build is packaged and pushed.
+# Then run build.yml with dist-image = the image printed in the summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      arango-tag:
+        description: "ArangoDB upstream tag"
+        required: true
+        default: "v3.11.14.6"
+      build-timeout:
+        description: "Stop make after this long (must leave time for cache save; job limit is 360m)"
+        required: true
+        default: "300m"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: compile-dist-${{ inputs.arango-tag }}
+  cancel-in-progress: false
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TAG: ${{ inputs.arango-tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Compute names
+        id: names
+        run: |
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          sha7=${GITHUB_SHA::7}
+          echo "image=ghcr.io/${owner}/arangodb-build:${TAG}-p${sha7}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache-ci
+          key: ccache-${{ inputs.arango-tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ inputs.arango-tag }}-
+
+      - name: Prepare toolchain and patched source
+        run: |
+          mkdir -p ~/.ccache-ci
+          docker build -f Dockerfile.build --target prep --build-arg TAG="$TAG" -t arangodb-prep .
+
+      - name: Compile
+        id: compile
+        env:
+          BUILD_TIMEOUT: ${{ inputs.build-timeout }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ctx/dist"
+          set +e
+          docker run --rm \
+            -e TAG="$TAG" -e PATCH_SET="$GITHUB_SHA" -e JOBS="$(nproc)" \
+            -e BUILD_TIMEOUT \
+            -v "$HOME/.ccache-ci:/ccache" \
+            -v "$RUNNER_TEMP/ctx/dist:/opt/arangodb-dist" \
+            arangodb-prep build-arangodb.sh
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          # 124 = stopped by BUILD_TIMEOUT (expected on a cold build); anything else non-zero is a real failure
+          exit 0
+
+      - name: Save ccache
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" ~/.ccache-ci || true
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.ccache-ci
+          key: ccache-${{ inputs.arango-tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Report result
+        run: |
+          rc="${{ steps.compile.outputs.rc }}"
+          if [ "$rc" = "0" ]; then
+            echo "Build finished." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" = "124" ]; then
+            echo "### Build not finished yet" >> "$GITHUB_STEP_SUMMARY"
+            echo "Stopped by the timeout; ccache was saved. **Re-run this workflow** to continue." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Compile stopped by timeout; re-run the workflow to continue."
+          else
+            echo "::error::Compile failed with exit code $rc"
+            exit 1
+          fi
+
+      - name: Log in to ghcr.io
+        if: steps.compile.outputs.rc == '0'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Package and push dist image
+        if: steps.compile.outputs.rc == '0'
+        run: |
+          image="${{ steps.names.outputs.image }}"
+          printf 'FROM debian:12-slim\nCOPY dist /opt/arangodb-dist\n' | \
+            docker build -f - -t "$image" "$RUNNER_TEMP/ctx"
+          docker push "$image"
+          echo "### Dist image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$image\` - use it as \`dist-image\` in build.yml" >> "$GITHUB_STEP_SUMMARY"
