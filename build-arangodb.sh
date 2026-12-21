@@ -32,8 +32,11 @@ cmake "$SRC" \
   -DUSE_GOOGLE_TESTS=off \
   -DUSE_MAINTAINER_MODE=off \
   -DUSE_JEMALLOC=Off \
-  -DCMAKE_C_FLAGS='-w -std=c11 -fopenmp' \
-  -DCMAKE_CXX_FLAGS='-w -std=c++17 -fopenmp'
+  -DUSE_IPO=Off \
+  -DCMAKE_EXE_LINKER_FLAGS='-fuse-ld=lld' \
+  -DCMAKE_SHARED_LINKER_FLAGS='-fuse-ld=lld' \
+  -DCMAKE_C_FLAGS='-w -g0 -std=c11 -fopenmp' \
+  -DCMAKE_CXX_FLAGS='-w -g0 -std=c++17 -fopenmp'
 
 wrapper=()
 if [ -n "${BUILD_TIMEOUT:-}" ]; then
@@ -51,6 +54,9 @@ if [ "$rc" -ne 0 ]; then
   fi
   exit "$rc"
 fi
+
+find "$DESTDIR" -type f \( -perm -u+x -o -name '*.so*' \) -exec sh -c \
+  '[ "$(head -c4 "$1" | tail -c3)" = ELF ] && strip --strip-unneeded "$1"' _ {} \; 2>/dev/null || true
 
 # Record build info (upstream tag/sha, patch set, time)
 printf '{"upstreamTag":"%s","upstreamSha":"%s","patchSet":"%s","builtAt":"%s"}\n' \

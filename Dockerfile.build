@@ -57,7 +57,9 @@ RUN cd /opt/arangodb/src && \
 # ccache settings. Sloppiness lets cached results be reused after a fresh
 # clone (new file mtimes); the cache is still keyed on file contents.
 ENV CCACHE_DIR=/ccache \
-    CCACHE_MAXSIZE=8G \
+    CCACHE_MAXSIZE=6G \
+    CCACHE_COMPRESS=1 \
+    CCACHE_COMPRESSLEVEL=6 \
     CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime
 COPY build-arangodb.sh /usr/local/bin/build-arangodb.sh
 RUN chmod +x /usr/local/bin/build-arangodb.sh
