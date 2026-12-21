@@ -1,0 +1,278 @@
+name: Compile stage (reusable)
+
+# One time-limited compile stage on a fresh GitHub-hosted runner. Called by
+# build-dist.yml (4 sequential stages). Only ccache survives between stages.
+#
+#   rc=0   build finished -> validate, push dist image to GHCR
+#   rc=124 stopped by build-timeout (intentional) -> ccache saved, next stage continues
+#   other  real failure -> job fails, nothing is published
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        type: string
+        required: true
+      final:
+        description: "Last stage: a timeout here is a failure (build still incomplete)"
+        type: boolean
+        default: false
+      arango-tag:
+        type: string
+        required: true
+      build-timeout:
+        type: string
+        required: true
+      jobs:
+        type: string
+        default: "4"
+      use-lld:
+        type: string
+        default: "1"
+    outputs:
+      rc:
+        description: "make exit code of this stage (0 = finished, 124 = timeout)"
+        value: ${{ jobs.compile.outputs.rc }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  compile:
+    name: compile (stage ${{ inputs.stage }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      rc: ${{ steps.compile.outputs.rc }}
+    env:
+      TAG: ${{ inputs.arango-tag }}
+      STAGE: ${{ inputs.stage }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /opt/microsoft /usr/share/swift /usr/local/.ghcup
+          docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Resolve upstream revision
+        id: src
+        run: |
+          refs=$(git ls-remote https://github.com/arangodb/arangodb.git "refs/tags/${TAG}^{}" "refs/tags/${TAG}")
+          sha=$(echo "$refs" | grep '\^{}' | head -n1 | cut -f1)
+          [ -n "$sha" ] || sha=$(echo "$refs" | head -n1 | cut -f1)
+          [ -n "$sha" ] || { echo "::error::Upstream tag $TAG not found"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "sha12=${sha:0:12}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "expected=$(echo "${TAG#v}" | cut -d. -f1-3)" >> "$GITHUB_OUTPUT"
+          echo "Upstream $TAG = $sha"
+
+      - name: Choose build directory and parallelism
+        id: res
+        env:
+          REQUESTED_JOBS: ${{ inputs.jobs }}
+        run: |
+          cpus=$(nproc)
+          mem_gb=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
+          avail_root=$(df --output=avail -BG / | tail -n1 | tr -dc '0-9')
+          avail_mnt=0
+          if [ -d /mnt ]; then avail_mnt=$(df --output=avail -BG /mnt | tail -n1 | tr -dc '0-9'); fi
+          echo "CPUs: $cpus  RAM: ${mem_gb} GB  free / : ${avail_root} GB  free /mnt: ${avail_mnt} GB"
+          df -h / /mnt || true
+          df -i / /mnt || true
+          # Build tree + dist go on the filesystem with more free space; docker
+          # layers and ccache stay on / so / needs headroom when it is chosen.
+          if [ "$avail_mnt" -gt "$avail_root" ]; then
+            base=/mnt/arangodb-ci; avail=$avail_mnt; need=20
+          else
+            base=$HOME/arangodb-ci; avail=$avail_root; need=30
+          fi
+          if [ "$avail" -lt "$need" ]; then
+            echo "::error::Only ${avail} GB free for $base; need >= ${need} GB"; exit 1
+          fi
+          sudo mkdir -p "$base/build" "$base/ctx/dist"
+          sudo chown -R "$(id -u):$(id -g)" "$base"
+          # each compile job needs ~2-3 GB RAM
+          max_by_ram=$(( mem_gb / 3 )); [ "$max_by_ram" -lt 1 ] && max_by_ram=1
+          jobs=$REQUESTED_JOBS
+          [ "$jobs" -gt "$cpus" ] && jobs=$cpus
+          [ "$jobs" -gt "$max_by_ram" ] && jobs=$max_by_ram
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Stage ${STAGE} runner"
+            echo "CPUs $cpus, RAM ${mem_gb} GB, build dir \`$base\` (${avail} GB free), compile jobs **$jobs**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Key = upstream source revision + build recipe (Dockerfile.build, build-arangodb.sh).
+      # Patches are deliberately not part of the key: ccache is content-addressed,
+      # so a changed patch only recompiles what it touches.
+      - name: Compute ccache key
+        id: keys
+        env:
+          RECIPE_HASH: ${{ hashFiles('Dockerfile.build', 'build-arangodb.sh') }}
+        run: |
+          echo "prefix=ccache-${{ steps.src.outputs.sha12 }}-${RECIPE_HASH:0:16}-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache-ci
+          key: ${{ steps.keys.outputs.prefix }}s${{ inputs.stage }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.keys.outputs.prefix }}
+
+      - name: Check ccache restore
+        run: |
+          mkdir -p ~/.ccache-ci
+          echo "matched key: '${{ steps.restore.outputs.cache-matched-key }}'"
+          if [ -n "${{ steps.restore.outputs.cache-matched-key }}" ]; then
+            echo "### Stage ${STAGE}: ccache restored from \`${{ steps.restore.outputs.cache-matched-key }}\`" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$STAGE" != "1" ]; then
+            echo "::error::Stage ${STAGE} found no ccache from an earlier stage; refusing to recompile from scratch. Re-run the failed jobs or push again."
+            exit 1
+          else
+            echo "::notice::No ccache found; cold build."
+          fi
+
+      - name: Prepare toolchain and patched source
+        run: |
+          docker build -f Dockerfile.build --target prep --build-arg TAG="$TAG" -t arangodb-prep .
+
+      - name: ccache statistics after restore
+        run: |
+          du -sh ~/.ccache-ci || true
+          docker run --rm -v "$HOME/.ccache-ci:/ccache" arangodb-prep ccache -s || true
+
+      - name: Compile
+        id: compile
+        env:
+          BUILD_TIMEOUT: ${{ inputs.build-timeout }}
+          USE_LLD: ${{ inputs.use-lld }}
+        run: |
+          base="${{ steps.res.outputs.base }}"
+          set +e
+          docker run --rm \
+            -e TAG -e PATCH_SET="$GITHUB_SHA" -e JOBS="${{ steps.res.outputs.jobs }}" \
+            -e BUILD_TIMEOUT -e USE_LLD \
+            -e CCACHE_MAXSIZE=6G -e CCACHE_COMPRESS=1 -e CCACHE_COMPRESSLEVEL=6 \
+            -v "$HOME/.ccache-ci:/ccache" \
+            -v "$base/build:/opt/arangodb/build" \
+            -v "$base/ctx/dist:/opt/arangodb-dist" \
+            arangodb-prep build-arangodb.sh
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          # 124 = intentional timeout, 0 = finished; the result is evaluated after
+          # ccache is saved and diagnostics are printed.
+          exit 0
+
+      - name: Prepare ccache for saving
+        id: prep-save
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" ~/.ccache-ci || true
+          if [ -n "$(ls -A ~/.ccache-ci 2>/dev/null)" ]; then echo "nonempty=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save ccache
+        if: always() && steps.prep-save.outputs.nonempty == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache-ci
+          key: ${{ steps.keys.outputs.prefix }}s${{ inputs.stage }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Diagnostics (disk, inodes, ccache)
+        if: always()
+        run: |
+          base="${{ steps.res.outputs.base }}"
+          echo "== df -h =="; df -h || true
+          echo "== df -i =="; df -i || true
+          echo "== du build / dist / ccache =="
+          du -sh "$base/build" "$base/ctx/dist" ~/.ccache-ci 2>/dev/null || true
+          echo "== docker disk =="; docker system df || true
+          echo "== ccache -s =="
+          docker run --rm -v "$HOME/.ccache-ci:/ccache" arangodb-prep ccache -s || true
+          {
+            echo "### Stage ${STAGE} disk/cache"
+            echo '```'
+            df -h / /mnt 2>/dev/null || true
+            du -sh "$base/build" "$base/ctx/dist" ~/.ccache-ci 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Evaluate compile result
+        id: result
+        env:
+          RC: ${{ steps.compile.outputs.rc }}
+          FINAL: ${{ inputs.final }}
+        run: |
+          if [ "$RC" = "0" ]; then
+            echo "### Stage ${STAGE}: compile finished" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$RC" = "124" ] && [ "$FINAL" != "true" ]; then
+            echo "### Stage ${STAGE}: stopped by timeout (intentional); ccache saved, next stage continues" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Stage ${STAGE} stopped by build-timeout; continuing in the next stage."
+          elif [ "$RC" = "124" ]; then
+            echo "### Final stage stopped by timeout: build NOT finished" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Build incomplete after the final stage. ccache is saved: use 'Re-run failed jobs' (or push again) to continue."
+            exit 1
+          else
+            echo "::error::Compile failed with exit code '${RC}'"; exit 1
+          fi
+
+      - name: Validate dist (layout, version, startup, basic DB operations)
+        id: validate
+        if: steps.compile.outputs.rc == '0'
+        env:
+          EXPECTED: ${{ steps.src.outputs.expected }}
+        run: |
+          base="${{ steps.res.outputs.base }}"
+          set -o pipefail
+          jq . "$base/ctx/dist/build-info.json"
+          docker run --rm -e EXPECTED \
+            -v "$base/ctx/dist:/opt/arangodb-dist:ro" \
+            -v "$GITHUB_WORKSPACE/validate-dist.sh:/validate-dist.sh:ro" \
+            debian:12-slim bash -c '
+              set -e
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends curl ca-certificates \
+                libssl3 libatomic1 libomp5 numactl >/dev/null
+              bash /validate-dist.sh /opt/arangodb-dist "$EXPECTED"
+            ' 2>&1 | tee "$RUNNER_TEMP/validation.log"
+
+      - name: Log in to ghcr.io
+        if: steps.compile.outputs.rc == '0' && steps.validate.outcome == 'success'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Package and push dist image
+        if: steps.compile.outputs.rc == '0' && steps.validate.outcome == 'success'
+        run: |
+          base="${{ steps.res.outputs.base }}"
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/arangodb-build:${TAG}-p${GITHUB_SHA::7}"
+          sudo chmod -R a+rX "$base/ctx/dist"
+          printf '%s\n' \
+            'FROM debian:12-slim' \
+            "LABEL org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            "LABEL org.opencontainers.image.revision=${GITHUB_SHA}" \
+            'COPY dist /opt/arangodb-dist' > "$base/ctx/Dockerfile"
+          docker build -t "$image" "$base/ctx"
+          docker push "$image"
+          {
+            echo "### Dist image"
+            echo "\`$image\`"
+            echo
+            echo "Package the final image (run from a clone of this repo):"
+            echo '```'
+            echo "gh workflow run build.yml --ref ${GITHUB_REF_NAME} -f arango-tag=${TAG} -f dist-image=${image} -f tag=${TAG#v}-nc${GITHUB_SHA::7} -f custom-image-name=arangodb-source"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -16,7 +16,7 @@
 # compile jobs (each needs ~2-3 GB RAM; default = nproc).
 #
 # The compile commands live in build-arangodb.sh (shared with the CI
-# workflow build-dist.yml, which runs the "prep" stage with docker run).
+# workflow compile-stage.yml, which runs the "prep" stage with docker run).
 #
 #   docker build -f Dockerfile.build \
 #     --build-arg TAG=v3.11.14.6 \
@@ -47,7 +47,7 @@ RUN git clone --branch ${TAG} --depth 1 --recurse-submodules \
 
 # 3. Apply patches (alphabetical order; prefix names with NNNN- to control)
 COPY patches /opt/arangodb/src/patches
-RUN cd /opt/arangodb/src && \
+RUN set -eu; cd /opt/arangodb/src && \
   for p in patches/*.patch; do \
     [ -e "$p" ] || continue; \
     echo "Applying $p…"; \

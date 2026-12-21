@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Configure, compile and install ArangoDB (patched source tree) into DESTDIR.
 # Single source of truth for the compile step: used by Dockerfile.build and by
-# the CI workflow (.github/workflows/build-dist.yml).
+# the CI workflow (.github/workflows/compile-stage.yml).
 #
 # Environment:
 #   TAG            upstream tag, recorded in build-info.json
 #   PATCH_SET      sha of this repo, recorded in build-info.json
 #   JOBS           parallel compile jobs (default: nproc)
-#   BUILD_TIMEOUT  e.g. "300m"; stop make after this long (exit code 124) so a
-#                  CI job can save the ccache and be re-run to continue
+#   BUILD_TIMEOUT  e.g. "280m"; stop make after this long (exit code 124) so a
+#                  CI job can save the ccache and the next stage can continue
+#   USE_LLD        1 (default) = link with lld, 0 = toolchain default linker
 #   SRC, BUILD, DESTDIR  paths (defaults below)
+#
+# Exit codes: 0 = built, installed and build-info.json written;
+#             124 = stopped by BUILD_TIMEOUT (intentional, nothing installed);
+#             anything else = real failure.
+# build-info.json is written last and only after a verified install, so its
+# presence is the "build succeeded" marker.
 #
 # Do not use the Ninja generator: bundled libunwind uses $(MAKE).
 set -euo pipefail
@@ -17,10 +24,22 @@ set -euo pipefail
 SRC=${SRC:-/opt/arangodb/src}
 BUILD=${BUILD:-/opt/arangodb/build}
 DESTDIR=${DESTDIR:-/opt/arangodb-dist}
+USE_LLD=${USE_LLD:-1}
 
-mkdir -p "$BUILD"
+mkdir -p "$BUILD" "$DESTDIR"
 cd "$BUILD"
+rm -f "$DESTDIR/build-info.json"
 
+linker_flags=()
+if [ "$USE_LLD" = "1" ]; then
+  # fail loudly if the toolchain cannot link with lld at all
+  printf 'int main(void){return 0;}\n' | /usr/bin/clang-16 -fuse-ld=lld -x c - -o /tmp/lld-check
+  rm -f /tmp/lld-check
+  linker_flags=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld)
+fi
+
+# USE_IPO is defined in the upstream top-level CMakeLists.txt (AUTO|ON|OFF);
+# the configure log is checked below to prove IPO really ended up disabled.
 cmake "$SRC" \
   -DCMAKE_C_COMPILER=/usr/bin/clang-16 \
   -DCMAKE_CXX_COMPILER=/usr/bin/clang++-16 \
@@ -33,10 +52,14 @@ cmake "$SRC" \
   -DUSE_MAINTAINER_MODE=off \
   -DUSE_JEMALLOC=Off \
   -DUSE_IPO=Off \
-  -DCMAKE_EXE_LINKER_FLAGS='-fuse-ld=lld' \
-  -DCMAKE_SHARED_LINKER_FLAGS='-fuse-ld=lld' \
+  ${linker_flags[@]+"${linker_flags[@]}"} \
   -DCMAKE_C_FLAGS='-w -g0 -std=c11 -fopenmp' \
-  -DCMAKE_CXX_FLAGS='-w -g0 -std=c++17 -fopenmp'
+  -DCMAKE_CXX_FLAGS='-w -g0 -std=c++17 -fopenmp' 2>&1 | tee cmake-configure.log
+
+grep -q 'IPO_ENABLED: False' cmake-configure.log || {
+  echo "build-arangodb: IPO is not disabled in the CMake configuration" >&2
+  exit 1
+}
 
 wrapper=()
 if [ -n "${BUILD_TIMEOUT:-}" ]; then
@@ -50,15 +73,45 @@ ccache -s || true
 
 if [ "$rc" -ne 0 ]; then
   if [ "$rc" -eq 124 ]; then
-    echo "build-arangodb: stopped by BUILD_TIMEOUT=${BUILD_TIMEOUT}; ccache keeps finished work, re-run to continue" >&2
+    echo "build-arangodb: stopped by BUILD_TIMEOUT=${BUILD_TIMEOUT}; ccache keeps finished work, the next stage continues" >&2
+  else
+    echo "build-arangodb: make failed with exit code $rc" >&2
   fi
   exit "$rc"
 fi
 
-find "$DESTDIR" -type f \( -perm -u+x -o -name '*.so*' \) -exec sh -c \
-  '[ "$(head -c4 "$1" | tail -c3)" = ELF ] && strip --strip-unneeded "$1"' _ {} \; 2>/dev/null || true
+# Verify the install layout before declaring success
+for f in usr/sbin/arangod usr/bin/arangosh; do
+  [ -x "$DESTDIR/$f" ] || { echo "build-arangodb: missing $DESTDIR/$f after install" >&2; exit 1; }
+done
 
-# Record build info (upstream tag/sha, patch set, time)
-printf '{"upstreamTag":"%s","upstreamSha":"%s","patchSet":"%s","builtAt":"%s"}\n' \
-  "${TAG:-unknown}" "$(git -C "$SRC" rev-parse HEAD)" "${PATCH_SET:-unknown}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  > "$DESTDIR/build-info.json"
+# Strip binaries/libs (smaller dist image); a strip failure is only a warning
+while IFS= read -r -d '' f; do
+  if [ "$(head -c4 "$f" | tail -c3)" = "ELF" ]; then
+    strip --strip-unneeded "$f" || echo "build-arangodb: warning: could not strip $f" >&2
+  fi
+done < <(find "$DESTDIR" -type f \( -perm -u+x -o -name '*.so*' \) -print0)
+
+# Record build info (written last = success marker)
+UPSTREAM_SHA=$(git -C "$SRC" rev-parse HEAD) \
+BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+CLANG_VERSION=$(/usr/bin/clang-16 --version | head -n1) \
+CMAKE_VERSION=$(cmake --version | head -n1) \
+LINKER=$([ "$USE_LLD" = "1" ] && echo lld || echo default) \
+python3 - "$DESTDIR/build-info.json" <<'PY'
+import json, os, sys
+info = {
+    "upstreamTag": os.environ.get("TAG", "unknown"),
+    "upstreamSha": os.environ["UPSTREAM_SHA"],
+    "patchSet": os.environ.get("PATCH_SET", "unknown"),
+    "builtAt": os.environ["BUILT_AT"],
+    "toolchain": {
+        "compiler": os.environ["CLANG_VERSION"],
+        "cmake": os.environ["CMAKE_VERSION"],
+        "linker": os.environ["LINKER"],
+    },
+}
+with open(sys.argv[1], "w") as f:
+    json.dump(info, f, indent=2)
+    f.write("\n")
+PY
