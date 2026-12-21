@@ -25,6 +25,7 @@ for f in usr/sbin/arangod usr/bin/arangosh; do
 done
 # Dockerfile symlinks /etc/arangodb3/arangod.conf -> /usr/etc/arangodb3/arangod.conf
 [ -f "$DIST/usr/etc/arangodb3/arangod.conf" ] || fail "missing usr/etc/arangodb3/arangod.conf (Dockerfile depends on it)"
+[ -d "$DIST/usr/share/arangodb3/js" ] || fail "missing usr/share/arangodb3/js (javascript startup directory)"
 [ -f "$DIST/build-info.json" ] || fail "missing build-info.json"
 for f in arangodump arangorestore arangoimport arangoexport arangobackup arangobench arangovpack; do
   [ -x "$DIST/usr/bin/$f" ] && echo "found usr/bin/$f" || echo "::warning::usr/bin/$f not found in dist"
@@ -41,6 +42,7 @@ echo "== startup and basic operations =="
 mkdir -p "$WORK/data" "$WORK/apps"
 arangod -c none \
   --database.directory "$WORK/data" \
+  --javascript.startup-directory /usr/share/arangodb3/js \
   --javascript.app-path "$WORK/apps" \
   --server.endpoint "tcp://127.0.0.1:$PORT" \
   --server.authentication false \
