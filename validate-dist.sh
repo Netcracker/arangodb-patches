@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Validate a staged ArangoDB install tree (DESTDIR) inside a clean Debian 12
 # runtime: layout, version, startup and a few basic DB operations.
-# Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14>
+# Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14> [expected-ipo: true|false]
 # Runtime libs (libssl3 libatomic1 libomp5 numactl) and curl must be installed.
 set -euo pipefail
 DIST=${1:?usage: $0 <dist-dir> <expected-version>}
 EXPECTED=${2:?usage: $0 <dist-dir> <expected-version>}
+EXPECT_IPO=${3:-}
 PORT=18529
 WORK=$(mktemp -d)
 pid=
@@ -37,6 +38,9 @@ ver=$(arangod --version)
 echo "$ver"
 echo "$ver" | grep -q "$EXPECTED" || fail "arangod --version does not contain $EXPECTED"
 arangosh --version | head -n 3
+if [ -n "$EXPECT_IPO" ]; then
+  arangod --version | grep -q "^ipo: $EXPECT_IPO" || fail "arangod reports a different ipo setting than expected ($EXPECT_IPO)"
+fi
 
 echo "== startup and basic operations =="
 mkdir -p "$WORK/data" "$WORK/apps"

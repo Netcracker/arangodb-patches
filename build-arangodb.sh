@@ -9,6 +9,7 @@
 #   JOBS           parallel compile jobs (default: nproc)
 #   BUILD_TIMEOUT  e.g. "280m"; stop make after this long (exit code 124) so a
 #                  CI job can save the ccache and the next stage can continue
+#   USE_IPO        0 (default) = LTO off, 1 = LTO on (slow link, high RAM)
 #   USE_LLD        1 (default) = link with lld, 0 = toolchain default linker
 #   SRC, BUILD, DESTDIR  paths (defaults below)
 #
@@ -25,6 +26,9 @@ SRC=${SRC:-/opt/arangodb/src}
 BUILD=${BUILD:-/opt/arangodb/build}
 DESTDIR=${DESTDIR:-/opt/arangodb-dist}
 USE_LLD=${USE_LLD:-1}
+USE_IPO=${USE_IPO:-0}
+
+if [ "$USE_IPO" = "1" ]; then ipo_cmake=On; ipo_expect=True; else ipo_cmake=Off; ipo_expect=False; fi
 
 mkdir -p "$BUILD" "$DESTDIR"
 cd "$BUILD"
@@ -39,7 +43,7 @@ if [ "$USE_LLD" = "1" ]; then
 fi
 
 # USE_IPO is defined in the upstream top-level CMakeLists.txt (AUTO|ON|OFF);
-# the configure log is checked below to prove IPO really ended up disabled.
+# the configure log is checked below to prove IPO ended up as requested.
 cmake "$SRC" \
   -DCMAKE_C_COMPILER=/usr/bin/clang-16 \
   -DCMAKE_CXX_COMPILER=/usr/bin/clang++-16 \
@@ -51,13 +55,13 @@ cmake "$SRC" \
   -DUSE_GOOGLE_TESTS=off \
   -DUSE_MAINTAINER_MODE=off \
   -DUSE_JEMALLOC=Off \
-  -DUSE_IPO=Off \
+  -DUSE_IPO=$ipo_cmake \
   ${linker_flags[@]+"${linker_flags[@]}"} \
   -DCMAKE_C_FLAGS='-w -g0 -std=c11 -fopenmp' \
   -DCMAKE_CXX_FLAGS='-w -g0 -std=c++17 -fopenmp' 2>&1 | tee cmake-configure.log
 
-grep -q 'IPO_ENABLED: False' cmake-configure.log || {
-  echo "build-arangodb: IPO is not disabled in the CMake configuration" >&2
+grep -q "IPO_ENABLED: $ipo_expect" cmake-configure.log || {
+  echo "build-arangodb: CMake did not configure IPO_ENABLED: $ipo_expect" >&2
   exit 1
 }
 
@@ -98,6 +102,7 @@ BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
 CLANG_VERSION=$(/usr/bin/clang-16 --version | head -n1) \
 CMAKE_VERSION=$(cmake --version | head -n1) \
 LINKER=$([ "$USE_LLD" = "1" ] && echo lld || echo default) \
+IPO=$ipo_expect \
 python3 - "$DESTDIR/build-info.json" <<'PY'
 import json, os, sys
 info = {
@@ -109,6 +114,7 @@ info = {
         "compiler": os.environ["CLANG_VERSION"],
         "cmake": os.environ["CMAKE_VERSION"],
         "linker": os.environ["LINKER"],
+        "ipo": os.environ["IPO"] == "True",
     },
 }
 with open(sys.argv[1], "w") as f:

@@ -29,6 +29,9 @@ on:
       use-lld:
         type: string
         default: "1"
+      use-ipo:
+        type: string
+        default: "0"
     outputs:
       rc:
         description: "make exit code of this stage (0 = finished, 124 = timeout)"
@@ -156,12 +159,13 @@ jobs:
         env:
           BUILD_TIMEOUT: ${{ inputs.build-timeout }}
           USE_LLD: ${{ inputs.use-lld }}
+          USE_IPO: ${{ inputs.use-ipo }}
         run: |
           base="${{ steps.res.outputs.base }}"
           set +e
           docker run --rm \
             -e TAG -e PATCH_SET="$GITHUB_SHA" -e JOBS="${{ steps.res.outputs.jobs }}" \
-            -e BUILD_TIMEOUT -e USE_LLD \
+            -e BUILD_TIMEOUT -e USE_LLD -e USE_IPO \
             -e CCACHE_MAXSIZE=6G -e CCACHE_COMPRESS=1 -e CCACHE_COMPRESSLEVEL=6 \
             -v "$HOME/.ccache-ci:/ccache" \
             -v "$base/build:/opt/arangodb/build" \
@@ -196,7 +200,8 @@ jobs:
           echo "== du build / dist / ccache =="
           du -sh "$base/build" "$base/ctx/dist" ~/.ccache-ci 2>/dev/null || true
           echo "== docker disk =="; docker system df || true
-          echo "== ccache -s =="
+          echo "== OOM kills (dmesg) =="; sudo dmesg 2>/dev/null | grep -i "out of memory\|killed process" | tail -n 5 || true
+          echo "== ccache -s ="
           docker run --rm -v "$HOME/.ccache-ci:/ccache" arangodb-prep ccache -s || true
           {
             echo "### Stage ${STAGE} disk/cache"
@@ -230,11 +235,12 @@ jobs:
         if: steps.compile.outputs.rc == '0'
         env:
           EXPECTED: ${{ steps.src.outputs.expected }}
+          USE_IPO: ${{ inputs.use-ipo }}
         run: |
           base="${{ steps.res.outputs.base }}"
           set -o pipefail
           jq . "$base/ctx/dist/build-info.json"
-          docker run --rm -e EXPECTED \
+          docker run --rm -e EXPECTED -e USE_IPO \
             -v "$base/ctx/dist:/opt/arangodb-dist:ro" \
             -v "$GITHUB_WORKSPACE/validate-dist.sh:/validate-dist.sh:ro" \
             debian:12-slim bash -c '
@@ -242,7 +248,7 @@ jobs:
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends curl ca-certificates \
                 libssl3 libatomic1 libomp5 numactl >/dev/null
-              bash /validate-dist.sh /opt/arangodb-dist "$EXPECTED"
+              bash /validate-dist.sh /opt/arangodb-dist "$EXPECTED" "$([ "$USE_IPO" = 1 ] && echo true || echo false)"
             ' 2>&1 | tee "$RUNNER_TEMP/validation.log"
 
       - name: Log in to ghcr.io
