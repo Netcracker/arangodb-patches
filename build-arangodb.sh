@@ -10,6 +10,7 @@
 #   BUILD_TIMEOUT  e.g. "280m"; stop make after this long (exit code 124) so a
 #                  CI job can save the ccache and the next stage can continue
 #   USE_IPO        0 (default) = LTO off, 1 = LTO on (slow link, high RAM)
+#   USE_JEMALLOC   1 (default) = bundled jemalloc, 0 = glibc malloc
 #   USE_LLD        1 (default) = link with lld, 0 = toolchain default linker
 #   SRC, BUILD, DESTDIR  paths (defaults below)
 #
@@ -27,6 +28,9 @@ BUILD=${BUILD:-/opt/arangodb/build}
 DESTDIR=${DESTDIR:-/opt/arangodb-dist}
 USE_LLD=${USE_LLD:-1}
 USE_IPO=${USE_IPO:-0}
+USE_JEMALLOC=${USE_JEMALLOC:-1}
+
+if [ "$USE_JEMALLOC" = "1" ]; then jemalloc_cmake=On; else jemalloc_cmake=Off; fi
 
 if [ "$USE_IPO" = "1" ]; then ipo_cmake=On; ipo_expect=True; else ipo_cmake=Off; ipo_expect=False; fi
 
@@ -54,7 +58,7 @@ cmake "$SRC" \
   -DUSE_FAIL_ON_WARNINGS=off \
   -DUSE_GOOGLE_TESTS=off \
   -DUSE_MAINTAINER_MODE=off \
-  -DUSE_JEMALLOC=Off \
+  -DUSE_JEMALLOC=$jemalloc_cmake \
   -DUSE_IPO=$ipo_cmake \
   ${linker_flags[@]+"${linker_flags[@]}"} \
   -DCMAKE_C_FLAGS='-w -g0 -std=c11 -fopenmp' \
@@ -103,6 +107,7 @@ CLANG_VERSION=$(/usr/bin/clang-16 --version | head -n1) \
 CMAKE_VERSION=$(cmake --version | head -n1) \
 LINKER=$([ "$USE_LLD" = "1" ] && echo lld || echo default) \
 IPO=$ipo_expect \
+JEMALLOC=$([ "$USE_JEMALLOC" = "1" ] && echo true || echo false) \
 python3 - "$DESTDIR/build-info.json" <<'PY'
 import json, os, sys
 info = {
@@ -115,6 +120,7 @@ info = {
         "cmake": os.environ["CMAKE_VERSION"],
         "linker": os.environ["LINKER"],
         "ipo": os.environ["IPO"] == "True",
+        "jemalloc": os.environ["JEMALLOC"] == "true",
     },
 }
 with open(sys.argv[1], "w") as f:

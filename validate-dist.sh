@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Validate a staged ArangoDB install tree (DESTDIR) inside a clean Debian 12
 # runtime: layout, version, startup and a few basic DB operations.
-# Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14> [expected-ipo: true|false]
+# Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14> [expected-ipo: true|false] [expected-jemalloc: true|false]
 # Runtime libs (libssl3 libatomic1 libomp5 numactl) and curl must be installed.
 set -euo pipefail
 DIST=${1:?usage: $0 <dist-dir> <expected-version>}
 EXPECTED=${2:?usage: $0 <dist-dir> <expected-version>}
 EXPECT_IPO=${3:-}
+EXPECT_JEMALLOC=${4:-}
 PORT=18529
 WORK=$(mktemp -d)
 pid=
@@ -40,6 +41,9 @@ echo "$ver" | grep -q "$EXPECTED" || fail "arangod --version does not contain $E
 arangosh --version | head -n 3
 if [ -n "$EXPECT_IPO" ]; then
   arangod --version | grep -q "^ipo: $EXPECT_IPO" || fail "arangod reports a different ipo setting than expected ($EXPECT_IPO)"
+fi
+if [ -n "$EXPECT_JEMALLOC" ]; then
+  arangod --version | grep -q "^jemalloc: $EXPECT_JEMALLOC" || fail "arangod reports a different jemalloc setting than expected ($EXPECT_JEMALLOC)"
 fi
 
 echo "== startup and basic operations =="

@@ -51,6 +51,7 @@ jobs:
       jobs: ${{ steps.cfg.outputs.jobs }}
       use-lld: ${{ steps.cfg.outputs.use-lld }}
       use-ipo: ${{ steps.cfg.outputs.use-ipo }}
+      use-jemalloc: ${{ steps.cfg.outputs.use-jemalloc }}
     steps:
       - uses: actions/checkout@v4
       - name: Read build.config (workflow_dispatch inputs override)
@@ -65,16 +66,18 @@ jobs:
           jobs=$(get BUILD_JOBS); jobs=${jobs:-4}
           lld=$(get USE_LLD); lld=${lld:-1}
           ipo=$(get USE_IPO); ipo=${ipo:-0}
+          jem=$(get USE_JEMALLOC); jem=${jem:-1}
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::invalid ARANGO_TAG '$tag'"; exit 1; }
           [[ "$timeout" =~ ^[0-9]+m$ ]] || { echo "::error::BUILD_TIMEOUT must look like 280m, got '$timeout'"; exit 1; }
           [ "${timeout%m}" -le 310 ] || { echo "::error::BUILD_TIMEOUT ${timeout} leaves no time to save ccache within the 360m job limit (max 310m)"; exit 1; }
           [[ "$jobs" =~ ^[0-9]+$ ]] || { echo "::error::invalid BUILD_JOBS '$jobs'"; exit 1; }
           [[ "$lld" =~ ^[01]$ ]] || { echo "::error::USE_LLD must be 0 or 1"; exit 1; }
           [[ "$ipo" =~ ^[01]$ ]] || { echo "::error::USE_IPO must be 0 or 1"; exit 1; }
+          [[ "$jem" =~ ^[01]$ ]] || { echo "::error::USE_JEMALLOC must be 0 or 1"; exit 1; }
           {
-            echo "arango-tag=$tag"; echo "build-timeout=$timeout"; echo "jobs=$jobs"; echo "use-lld=$lld"; echo "use-ipo=$ipo"
+            echo "arango-tag=$tag"; echo "build-timeout=$timeout"; echo "jobs=$jobs"; echo "use-lld=$lld"; echo "use-ipo=$ipo"; echo "use-jemalloc=$jem"
           } >> "$GITHUB_OUTPUT"
-          echo "### Build settings: tag \`$tag\`, per-stage timeout \`$timeout\`, jobs $jobs, lld $lld, ipo $ipo" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Build settings: tag \`$tag\`, per-stage timeout \`$timeout\`, jobs $jobs, lld $lld, ipo $ipo, jemalloc $jem" >> "$GITHUB_STEP_SUMMARY"
 
   stage1:
     needs: config
@@ -89,6 +92,7 @@ jobs:
       jobs: ${{ needs.config.outputs.jobs }}
       use-lld: ${{ needs.config.outputs.use-lld }}
       use-ipo: ${{ needs.config.outputs.use-ipo }}
+      use-jemalloc: ${{ needs.config.outputs.use-jemalloc }}
 
   stage2:
     needs: [config, stage1]
@@ -104,6 +108,7 @@ jobs:
       jobs: ${{ needs.config.outputs.jobs }}
       use-lld: ${{ needs.config.outputs.use-lld }}
       use-ipo: ${{ needs.config.outputs.use-ipo }}
+      use-jemalloc: ${{ needs.config.outputs.use-jemalloc }}
 
   stage3:
     needs: [config, stage2]
@@ -119,6 +124,7 @@ jobs:
       jobs: ${{ needs.config.outputs.jobs }}
       use-lld: ${{ needs.config.outputs.use-lld }}
       use-ipo: ${{ needs.config.outputs.use-ipo }}
+      use-jemalloc: ${{ needs.config.outputs.use-jemalloc }}
 
   stage4:
     needs: [config, stage3]
@@ -135,3 +141,4 @@ jobs:
       jobs: ${{ needs.config.outputs.jobs }}
       use-lld: ${{ needs.config.outputs.use-lld }}
       use-ipo: ${{ needs.config.outputs.use-ipo }}
+      use-jemalloc: ${{ needs.config.outputs.use-jemalloc }}
