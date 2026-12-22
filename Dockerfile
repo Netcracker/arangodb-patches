@@ -21,6 +21,7 @@ LABEL maintainer="Qubership <bot@qubership.com>"
 ARG TAG
 ENV ARANGO_VERSION=${TAG#v}
 ENV PATH="/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH"
+ENV GLIBCXX_FORCE_NEW=1
 
 # 1. Install runtime dependencies
 RUN apt-get update && apt-get install --no-install-recommends -y \
@@ -56,5 +57,5 @@ COPY docker-foxx.sh       /usr/bin/foxx
 RUN chmod +x /entrypoint.sh /usr/bin/foxx
 
 EXPOSE 8529
-ENTRYPOINT ["bash", "/entrypoint.sh"]
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["arangod"]
