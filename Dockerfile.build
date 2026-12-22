@@ -1,10 +1,15 @@
 # syntax=docker/dockerfile:1
 ################################################################
-# ArangoDB compile stage (run by Oskar, pushed to the registry).
+# ArangoDB compile stage.
 #
 # Clones upstream ArangoDB at TAG, applies patches/ on top,
 # compiles and stages the install tree at /opt/arangodb-dist,
 # and records provenance in /opt/arangodb-dist/build-info.json.
+#
+# The toolchain is upstream's own pinned 3.11 build image (the one
+# Oskar uses for 3.11.14: Ubuntu 24.04, clang 16.0.6, lld, static
+# glibc, static OpenSSL 3.5 in /opt), so the binaries are built the
+# way the official ones are: static executables.
 #
 # The result is a small intermediate "dist" image (install tree
 # only, no toolchain, no source) consumed by Dockerfile via
@@ -25,27 +30,22 @@
 #   docker push <registry>/<org>/arangodb-build:<upstream-tag>-p<sha7>
 ################################################################
 ARG TAG=v3.11.14.6
+# Upstream's 3.11 build image, pinned by digest (tag 12-x86_64 as of 2026-12-22)
+ARG BUILD_BASE=arangodb/ubuntubuildarangodb-311@sha256:83fb99a10bce63a57f751b78f61bf52ee073d403331ac4b51400569082de3901
 
 ################################################################
 # prep: toolchain + patched upstream source (no compilation)
 ################################################################
-FROM debian:12 AS prep
+FROM ${BUILD_BASE} AS prep
 ARG TAG
+ARG BUILD_BASE
+ENV BUILD_BASE_IMAGE=${BUILD_BASE}
 
-# 1. Install build dependencies
-RUN apt-get update && apt-get install --no-install-recommends -y \
-  build-essential cmake ccache \
-  clang-16 lld-16 llvm-16 libomp-16-dev \
-  libopenblas-dev libssl-dev \
-  python3 python3-clang-16 libabsl-dev \
-  git-core wget unzip tar nodejs npm && \
-  npm install -g yarn && apt-get clean -y
-
-# 2. Clone ArangoDB
+# 1. Clone ArangoDB
 RUN git clone --branch ${TAG} --depth 1 --recurse-submodules \
   https://github.com/arangodb/arangodb.git /opt/arangodb/src
 
-# 3. Apply patches (alphabetical order; prefix names with NNNN- to control)
+# 2. Apply patches (alphabetical order; prefix names with NNNN- to control)
 COPY patches /opt/arangodb/src/patches
 RUN set -eu; cd /opt/arangodb/src && \
   for p in patches/*.patch; do \
@@ -74,7 +74,7 @@ ARG PATCH_SET=unknown
 # Parallel compile jobs; empty = nproc
 ARG JOBS=
 
-# 4. Build, install into DESTDIR and write build-info.json
+# 3. Build, install into DESTDIR and write build-info.json
 #    (ccache persists across builds in a BuildKit cache mount)
 RUN --mount=type=cache,target=/ccache \
   build-arangodb.sh

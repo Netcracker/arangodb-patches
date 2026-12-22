@@ -10,7 +10,8 @@ name: Compile ArangoDB dist image
 # (same commit), so nothing has to exist on the default branch.
 # Settings (tag, timeout, jobs, linker) live in build.config; editing it and
 # pushing starts a run. workflow_dispatch is kept for use once merged.
-# Then package the final image with build.yml.
+# The final job `package` calls build.yml (reusable) with the dist image the
+# finishing stage pushed, so one push produces the final image as well.
 
 on:
   push:
@@ -21,6 +22,11 @@ on:
       - Dockerfile.build
       - build-arangodb.sh
       - validate-dist.sh
+      - Dockerfile
+      - docker-entrypoint.sh
+      - docker-foxx.sh
+      - docker-setup.sh
+      - .github/workflows/build.yml
       - .github/workflows/build-dist.yml
       - .github/workflows/compile-stage.yml
   workflow_dispatch:
@@ -52,6 +58,7 @@ jobs:
       use-lld: ${{ steps.cfg.outputs.use-lld }}
       use-ipo: ${{ steps.cfg.outputs.use-ipo }}
       use-jemalloc: ${{ steps.cfg.outputs.use-jemalloc }}
+      image-tag: ${{ steps.cfg.outputs.image-tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Read build.config (workflow_dispatch inputs override)
@@ -75,7 +82,7 @@ jobs:
           [[ "$ipo" =~ ^[01]$ ]] || { echo "::error::USE_IPO must be 0 or 1"; exit 1; }
           [[ "$jem" =~ ^[01]$ ]] || { echo "::error::USE_JEMALLOC must be 0 or 1"; exit 1; }
           {
-            echo "arango-tag=$tag"; echo "build-timeout=$timeout"; echo "jobs=$jobs"; echo "use-lld=$lld"; echo "use-ipo=$ipo"; echo "use-jemalloc=$jem"
+            echo "arango-tag=$tag"; echo "build-timeout=$timeout"; echo "jobs=$jobs"; echo "use-lld=$lld"; echo "use-ipo=$ipo"; echo "use-jemalloc=$jem"; echo "image-tag=${tag#v}-nc${GITHUB_SHA::7}"
           } >> "$GITHUB_OUTPUT"
           echo "### Build settings: tag \`$tag\`, per-stage timeout \`$timeout\`, jobs $jobs, lld $lld, ipo $ipo, jemalloc $jem" >> "$GITHUB_STEP_SUMMARY"
 
@@ -142,3 +149,16 @@ jobs:
       use-lld: ${{ needs.config.outputs.use-lld }}
       use-ipo: ${{ needs.config.outputs.use-ipo }}
       use-jemalloc: ${{ needs.config.outputs.use-jemalloc }}
+
+  package:
+    needs: [config, stage1, stage2, stage3, stage4]
+    if: ${{ always() && (needs.stage1.outputs.image != '' || needs.stage2.outputs.image != '' || needs.stage3.outputs.image != '' || needs.stage4.outputs.image != '') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      arango-tag: ${{ needs.config.outputs.arango-tag }}
+      dist-image: ${{ needs.stage1.outputs.image || needs.stage2.outputs.image || needs.stage3.outputs.image || needs.stage4.outputs.image }}
+      tag: ${{ needs.config.outputs.image-tag }}
+      custom-image-name: arangodb-source

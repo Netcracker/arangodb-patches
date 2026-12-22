@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Validate a staged ArangoDB install tree (DESTDIR) inside a clean Debian 12
-# runtime: layout, version, startup and a few basic DB operations.
+# Validate a staged ArangoDB install tree (DESTDIR) inside a clean Alpine
+# runtime (the base of the final image): layout, version, startup and a few
+# basic DB operations. The binaries are static, so no extra libraries are needed.
 # Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14> [expected-ipo: true|false] [expected-jemalloc: true|false]
-# Runtime libs (libssl3 libatomic1 libomp5 numactl) and curl must be installed.
+# bash and curl must be installed (apk add bash curl numactl).
 set -euo pipefail
 DIST=${1:?usage: $0 <dist-dir> <expected-version>}
 EXPECTED=${2:?usage: $0 <dist-dir> <expected-version>}
@@ -25,8 +26,9 @@ echo "== install layout =="
 for f in usr/sbin/arangod usr/bin/arangosh; do
   [ -x "$DIST/$f" ] || fail "missing $f"
 done
-# Dockerfile symlinks /etc/arangodb3/arangod.conf -> /usr/etc/arangodb3/arangod.conf
-[ -f "$DIST/usr/etc/arangodb3/arangod.conf" ] || fail "missing usr/etc/arangodb3/arangod.conf (Dockerfile depends on it)"
+# install prefix is /, so the config is expected at etc/arangodb3/arangod.conf
+# (the final image's setup script edits /etc/arangodb3/arangod.conf)
+[ -f "$DIST/etc/arangodb3/arangod.conf" ] || fail "missing etc/arangodb3/arangod.conf (docker-setup.sh depends on it)"
 [ -d "$DIST/usr/share/arangodb3/js" ] || fail "missing usr/share/arangodb3/js (javascript startup directory)"
 [ -f "$DIST/build-info.json" ] || fail "missing build-info.json"
 for f in arangodump arangorestore arangoimport arangoexport arangobackup arangobench arangovpack; do
@@ -34,7 +36,8 @@ for f in arangodump arangorestore arangoimport arangoexport arangobackup arangob
 done
 
 echo "== version =="
-cp -a "$DIST/usr/." /usr/
+cp -a "$DIST/." /
+rm -f /build-info.json
 ver=$(arangod --version)
 echo "$ver"
 echo "$ver" | grep -q "$EXPECTED" || fail "arangod --version does not contain $EXPECTED"

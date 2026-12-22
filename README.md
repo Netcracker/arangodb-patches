@@ -8,11 +8,30 @@ upstream source at a pinned tag + our patches (security fixes, custom features).
 | Path | Purpose |
 |---|---|
 | `patches/` | `*.patch` applied on top of the upstream tag, in alphabetical order. Prefix names with `NNNN-` to control order. |
-| `Dockerfile.build` | **Compile stage (Oskar).** Clones upstream at `TAG`, applies `patches/`, compiles with clang-16, stages the install tree in `/opt/arangodb-dist/` and writes `build-info.json`. Pushed to the registry as a slim intermediate *dist* image (install tree only, no toolchain). |
+| `Dockerfile.build` | **Compile stage.** Uses upstream's pinned 3.11 build image (`arangodb/ubuntubuildarangodb-311`, by digest: Ubuntu 24.04, clang 16, static glibc, static OpenSSL 3.5). Clones upstream at `TAG`, applies `patches/`, builds **static** executables, stages the install tree in `/opt/arangodb-dist/` and writes `build-info.json`. Pushed to the registry as a slim intermediate *dist* image (install tree only, no toolchain). |
 | `build-arangodb.sh` | The compile commands (cmake + make + `build-info.json`), shared by `Dockerfile.build` and CI. Do not switch to the Ninja generator (bundled libunwind uses `$(MAKE)`). |
 | `.github/workflows/build-dist.yml`, `compile-stage.yml`, `build.config`, `validate-dist.sh` | **Compile on GitHub-hosted runners.** Four sequential time-limited stages sharing ccache; the stage that finishes validates the build and pushes the dist image to ghcr.io. See "Compiling on GitHub Actions". |
-| `Dockerfile` | **Packaging stage (GitHub Actions, `build.yml`).** No compilation: assembles the runtime image from the dist image via `COPY --from`. |
-| `docker-entrypoint.sh`, `docker-foxx.sh` | Runtime scripts; image layout matches the official ArangoDB image so the operator can use it as a drop-in base. |
+| `Dockerfile`, `docker-setup.sh` | **Packaging stage (`build.yml`).** No compilation: assembles an Alpine runtime image like upstream's official image (flattened, install tree unpacked at `/`, setup script, `/entrypoint.sh`) from the dist image via `COPY --from`. |
+| `docker-entrypoint.sh`, `docker-foxx.sh` | Runtime scripts (ours: bash entrypoint with OpenShift uid handling; `foxx` wrapper around foxx-cli). |
+
+## Parity with the official 3.11.14 image
+
+Recipe source: upstream's Oskar, branch `release/arangodb-3.11.14` (`scripts/buildArangoDB311.fish`, `containers/arangodb311alpine.docker`).
+
+| | Official | This repo |
+|---|---|---|
+| Build image | `arangodb/ubuntubuildarangodb-311:12-x86_64` | same, pinned by digest |
+| Compiler / linker | clang 16.0.6, lld | same |
+| Executables | static (`STATIC_EXECUTABLES=On`), prefix `/` | same; the build fails if `arangod` is dynamic |
+| Edition | Community and Enterprise | Community only |
+| LTO / jemalloc | on (IPO AUTO, jemalloc On) | on (`USE_IPO=1`, `USE_JEMALLOC=1` in `build.config`) |
+| Target architecture | `DEFAULT_ARCHITECTURE` from upstream `VERSIONS` | same (read at build time) |
+| Build type | `RelWithDebInfo`, `-g1` minimal debug info | **`Release`, no debug info** (deliberate; also `-fomit-frame-pointer` instead of `-fno-omit-frame-pointer`) |
+| Runtime base | Alpine, flattened, `ENV GLIBCXX_FORCE_NEW=1`, no `VOLUME`, no `arangodb` user | same |
+| Entrypoint | upstream `entrypoint.sh` (`#!/bin/sh`) | our `docker-entrypoint.sh` (needs bash, installed) |
+| Extras in the install tarball | ArangoDB starter, rclone | not included |
+| Runtime packages | `pwgen numactl numactl-tools` (and foxx-cli in older images) | those plus `bash`, `nodejs`, `yarn`, foxx-cli |
+
 
 ## Build flow
 
@@ -25,7 +44,7 @@ upstream source at a pinned tag + our patches (security fixes, custom features).
      -t <registry>/<org>/arangodb-build:v3.11.14.6-p$(git rev-parse --short=7 HEAD) .
    docker push <registry>/<org>/arangodb-build:v3.11.14.6-p<sha7>
    ```
-3. **Package (GitHub Actions)** — run `build.yml` (workflow_dispatch) with `dist-image` set to the step 2 ref and the final image `tag` (e.g. `3.11.14.6-nc1a2b3c4`).
+3. **Package (GitHub Actions)** - done automatically after a successful compile on `buildImage` (`package` job in `build-dist.yml` calls `build.yml`); or run `build.yml` (workflow_dispatch) with `dist-image` set to the step 2 ref and the final image `tag` (e.g. `3.11.14.6-nc1a2b3c4`).
 
 ## Compiling on GitHub Actions (from the `buildImage` branch)
 

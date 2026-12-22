@@ -39,6 +39,9 @@ on:
       rc:
         description: "make exit code of this stage (0 = finished, 124 = timeout)"
         value: ${{ jobs.compile.outputs.rc }}
+      image:
+        description: "dist image pushed by this stage (empty if none)"
+        value: ${{ jobs.compile.outputs.image }}
 
 permissions:
   contents: read
@@ -51,6 +54,7 @@ jobs:
     timeout-minutes: 360
     outputs:
       rc: ${{ steps.compile.outputs.rc }}
+      image: ${{ steps.pushimage.outputs.image }}
     env:
       TAG: ${{ inputs.arango-tag }}
       STAGE: ${{ inputs.stage }}
@@ -248,11 +252,9 @@ jobs:
           docker run --rm -e EXPECTED -e USE_IPO -e USE_JEMALLOC \
             -v "$base/ctx/dist:/opt/arangodb-dist:ro" \
             -v "$GITHUB_WORKSPACE/validate-dist.sh:/validate-dist.sh:ro" \
-            debian:12-slim bash -c '
+            alpine:3.24 sh -c '
               set -e
-              apt-get update -qq
-              apt-get install -y -qq --no-install-recommends curl ca-certificates \
-                libssl3 libatomic1 libomp5 numactl >/dev/null
+              apk add --no-cache bash curl numactl numactl-tools >/dev/null
               bash /validate-dist.sh /opt/arangodb-dist "$EXPECTED" "$([ "$USE_IPO" = 1 ] && echo true || echo false)" "$([ "$USE_JEMALLOC" = 1 ] && echo true || echo false)"
             ' 2>&1 | tee "$RUNNER_TEMP/validation.log"
 
@@ -265,6 +267,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package and push dist image
+        id: pushimage
         if: steps.compile.outputs.rc == '0' && steps.validate.outcome == 'success'
         run: |
           base="${{ steps.res.outputs.base }}"
@@ -278,6 +281,7 @@ jobs:
             'COPY dist /opt/arangodb-dist' > "$base/ctx/Dockerfile"
           docker build -t "$image" "$base/ctx"
           docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
           {
             echo "### Dist image"
             echo "\`$image\`"

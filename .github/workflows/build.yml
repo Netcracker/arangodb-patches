@@ -1,6 +1,20 @@
 name: Package and Publish ArangoDB Docker Image
 
 on:
+  workflow_call:
+    inputs:
+      arango-tag:
+        type: string
+        required: true
+      dist-image:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      custom-image-name:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       arango-tag:
