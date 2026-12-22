@@ -275,7 +275,7 @@ jobs:
           image="ghcr.io/${owner}/arangodb-build:${TAG}-p${GITHUB_SHA::7}"
           sudo chmod -R a+rX "$base/ctx/dist"
           printf '%s\n' \
-            'FROM debian:12-slim' \
+            'FROM alpine:3.24' \
             "LABEL org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             "LABEL org.opencontainers.image.revision=${GITHUB_SHA}" \
             'COPY dist /opt/arangodb-dist' > "$base/ctx/Dockerfile"
@@ -288,6 +288,6 @@ jobs:
             echo
             echo "Package the final image (run from a clone of this repo):"
             echo '```'
-            echo "gh workflow run build.yml --ref ${GITHUB_REF_NAME} -f arango-tag=${TAG} -f dist-image=${image} -f tag=${TAG#v}-nc${GITHUB_SHA::7} -f custom-image-name=arangodb-source"
+            echo "gh workflow run build.yml --ref ${GITHUB_REF_NAME} -f arango-tag=${TAG} -f dist-image=${image} -f tag=${TAG#v}-nc${GITHUB_SHA::7} -f custom-image-name=arangodb"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

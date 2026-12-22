@@ -121,7 +121,7 @@ The finishing stage prints the image and the exact packaging command in its job 
 gh workflow run build.yml --ref buildImage \
   -f arango-tag=v3.11.14.6 \
   -f dist-image=ghcr.io/<owner>/arangodb-build:v3.11.14.6-p<sha7> \
-  -f tag=3.11.14.6-nc<sha7> -f custom-image-name=arangodb-source
+  -f tag=3.11.14.6-nc<sha7> -f custom-image-name=arangodb
 ```
 
 `build.yml` already exists on `main`, so GitHub runs the `buildImage` version of it with `--ref buildImage` (or "Use workflow from: buildImage" in the UI).

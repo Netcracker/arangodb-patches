@@ -31,7 +31,7 @@ on:
       custom-image-name:
         description: "Custom name for the Docker image"
         required: true
-        default: "arangodb-source"
+        default: "arangodb"
 
 permissions:
   contents: read

@@ -12,7 +12,7 @@
 #   docker build \
 #     --build-arg BUILD_IMAGE=<registry>/<org>/arangodb-build:<upstream-tag>-p<sha7> \
 #     --build-arg TAG=<upstream-tag> \
-#     -t <registry>/<org>/arangodb-source:<upstream-tag>-nc<sha7> .
+#     -t <registry>/<org>/arangodb:<upstream-tag>-nc<sha7> .
 ################################################################
 # Dist image produced by Dockerfile.build (must be pullable)
 ARG BUILD_IMAGE

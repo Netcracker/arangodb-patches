@@ -161,4 +161,4 @@ jobs:
       arango-tag: ${{ needs.config.outputs.arango-tag }}
       dist-image: ${{ needs.stage1.outputs.image || needs.stage2.outputs.image || needs.stage3.outputs.image || needs.stage4.outputs.image }}
       tag: ${{ needs.config.outputs.image-tag }}
-      custom-image-name: arangodb-source
+      custom-image-name: arangodb

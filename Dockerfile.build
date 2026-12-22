@@ -82,5 +82,5 @@ RUN --mount=type=cache,target=/ccache \
 ################################################################
 # Slim dist image: staged install tree only
 ################################################################
-FROM debian:12-slim AS dist
+FROM alpine:3.24 AS dist
 COPY --from=builder /opt/arangodb-dist /opt/arangodb-dist
