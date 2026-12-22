@@ -134,12 +134,26 @@ for f in arangoimport arangosh arangovpack arangoexport arangobench arangodump a
   if [ -f "$DESTDIR/usr/bin/$f" ]; then strip "$DESTDIR/usr/bin/$f"; fi
 done
 
+# ArangoDB Starter: a separate project, shipped in the official install tree
+# (upstream's Oskar downloads it, revision pinned in VERSIONS: STARTER_REV).
+starter_rev=$(awk '$1=="STARTER_REV" {gsub(/"/,"",$2); print $2}' "$SRC/VERSIONS" 2>/dev/null || true)
+[ -n "$starter_rev" ] || { echo "build-arangodb: STARTER_REV not found in $SRC/VERSIONS" >&2; exit 1; }
+starter_url="https://github.com/arangodb-helper/arangodb/releases/download/${starter_rev}/arangodb-linux-amd64"
+echo "build-arangodb: downloading starter ${starter_rev} from ${starter_url}"
+curl -fsSL --retry 5 --retry-delay 5 -o "$DESTDIR/usr/bin/arangodb" "$starter_url" \
+  || { echo "build-arangodb: cannot download the starter" >&2; exit 1; }
+chmod 755 "$DESTDIR/usr/bin/arangodb"
+[ "$(stat -c %s "$DESTDIR/usr/bin/arangodb")" -gt 1000000 ] \
+  || { echo "build-arangodb: downloaded starter is too small" >&2; exit 1; }
+"$DESTDIR/usr/bin/arangodb" --version
+
 # Record build info (written last = success marker)
 UPSTREAM_SHA=$(git -C "$SRC" rev-parse HEAD) \
 BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
 CLANG_VERSION=$(/usr/bin/clang --version | head -n1) \
 CMAKE_VERSION=$(cmake --version | head -n1) \
 LINKER=$([ "$USE_LLD" = "1" ] && echo lld || echo default) \
+STARTER_REV=$starter_rev \
 IPO=$ipo_expect \
 JEMALLOC=$([ "$USE_JEMALLOC" = "1" ] && echo true || echo false) \
 ARCH_TARGET=$arch \
@@ -152,6 +166,7 @@ info = {
     "patchSet": os.environ.get("PATCH_SET", "unknown"),
     "builtAt": os.environ["BUILT_AT"],
     "buildImage": os.environ.get("BUILD_BASE_IMAGE", "unknown"),
+    "starter": os.environ["STARTER_REV"],
     "toolchain": {
         "compiler": os.environ["CLANG_VERSION"],
         "cmake": os.environ["CMAKE_VERSION"],

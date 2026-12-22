@@ -31,6 +31,7 @@ done
 [ -f "$DIST/etc/arangodb3/arangod.conf" ] || fail "missing etc/arangodb3/arangod.conf (docker-setup.sh depends on it)"
 [ -d "$DIST/usr/share/arangodb3/js" ] || fail "missing usr/share/arangodb3/js (javascript startup directory)"
 [ -f "$DIST/build-info.json" ] || fail "missing build-info.json"
+[ -x "$DIST/usr/bin/arangodb" ] || fail "missing usr/bin/arangodb (ArangoDB Starter)"
 for f in arangodump arangorestore arangoimport arangoexport arangobackup arangobench arangovpack; do
   [ -x "$DIST/usr/bin/$f" ] && echo "found usr/bin/$f" || echo "::warning::usr/bin/$f not found in dist"
 done
@@ -42,6 +43,7 @@ ver=$(arangod --version)
 echo "$ver"
 echo "$ver" | grep -q "$EXPECTED" || fail "arangod --version does not contain $EXPECTED"
 arangosh --version | head -n 3
+arangodb --version || fail "the starter (arangodb) does not run"
 if [ -n "$EXPECT_IPO" ]; then
   arangod --version | grep -q "^ipo: $EXPECT_IPO" || fail "arangod reports a different ipo setting than expected ($EXPECT_IPO)"
 fi

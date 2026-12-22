@@ -29,7 +29,7 @@ Recipe source: upstream's Oskar, branch `release/arangodb-3.11.14` (`scripts/bui
 | Build type | `RelWithDebInfo`, `-g1` minimal debug info | **`Release`, no debug info** (deliberate; also `-fomit-frame-pointer` instead of `-fno-omit-frame-pointer`) |
 | Runtime base | Alpine, flattened, `ENV GLIBCXX_FORCE_NEW=1`, no `VOLUME`, no `arangodb` user | same |
 | Entrypoint | upstream `entrypoint.sh` (`#!/bin/sh`) | our `docker-entrypoint.sh` (needs bash, installed) |
-| Extras in the install tarball | ArangoDB starter, rclone | not included |
+| Extras in the install tarball | ArangoDB starter (`/usr/bin/arangodb`), rclone | starter, same revision (`STARTER_REV` in upstream's `VERSIONS`), downloaded at build time; rclone not included (Hot Backup is Enterprise-only) |
 | Runtime packages | `pwgen numactl numactl-tools` (and foxx-cli in older images) | those plus `bash`, `nodejs`, `yarn`, foxx-cli |
 
 
