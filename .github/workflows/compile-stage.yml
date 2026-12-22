@@ -279,7 +279,7 @@ jobs:
             "LABEL org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             "LABEL org.opencontainers.image.revision=${GITHUB_SHA}" \
             'COPY dist /opt/arangodb-dist' > "$base/ctx/Dockerfile"
-          docker build -t "$image" "$base/ctx"
+          docker build --provenance=false --sbom=false -t "$image" "$base/ctx"
           docker push "$image"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           {
