@@ -1,3 +1,4 @@
+# check=skip=InvalidDefaultArgInFrom
 ################################################################
 # ArangoDB packaging stage (run by GitHub Actions, build.yml).
 #
