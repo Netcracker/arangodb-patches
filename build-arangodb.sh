@@ -5,11 +5,12 @@
 #
 # The configuration follows upstream's Oskar recipe for 3.11 (scripts/
 # buildArangoDB311.fish): static executables, install prefix /, clang + lld,
-# static OpenSSL from /opt, Community edition, tests off, TARGET_ARCHITECTURE
-# from the source tree's VERSIONS file. Deliberate deviations from upstream:
-#   - CMAKE_BUILD_TYPE=Release (no debug info, -fomit-frame-pointer) instead of
-#     RelWithDebInfo with -g1 (USE_MINIMAL_DEBUGINFO)
-#   - ccache is used through CMAKE_<LANG>_COMPILER_LAUNCHER
+# static OpenSSL from /opt, bundled jemalloc, LTO (USE_IPO left at AUTO, which
+# is On for Release builds), Community edition, tests off, TARGET_ARCHITECTURE
+# from the source tree's VERSIONS file. Like upstream's release builds it uses
+# RelWithDebInfo with minimal debug info (-g1) and, when packaging, strips every
+# executable except arangod (upstream: packageStripExceptArangod). The only
+# difference: ccache is used through CMAKE_<LANG>_COMPILER_LAUNCHER.
 #
 # Environment:
 #   TAG            upstream tag, recorded in build-info.json
@@ -17,10 +18,6 @@
 #   JOBS           parallel compile jobs (default: nproc)
 #   BUILD_TIMEOUT  e.g. "280m"; stop make after this long (exit code 124) so a
 #                  CI job can save the ccache and the next stage can continue
-#   USE_IPO        1 (default) = LTO on, as upstream (IPO AUTO -> On for Release);
-#                  0 = LTO off
-#   USE_JEMALLOC   1 (default) = bundled jemalloc, as upstream; 0 = glibc malloc
-#   USE_LLD        1 (default) = link with lld, as upstream; 0 = default linker
 #   SRC, BUILD, DESTDIR  paths (defaults below)
 #
 # Exit codes: 0 = built, installed and build-info.json written;
@@ -35,13 +32,7 @@ set -euo pipefail
 SRC=${SRC:-/opt/arangodb/src}
 BUILD=${BUILD:-/opt/arangodb/build}
 DESTDIR=${DESTDIR:-/opt/arangodb-dist}
-USE_LLD=${USE_LLD:-1}
-USE_IPO=${USE_IPO:-1}
-USE_JEMALLOC=${USE_JEMALLOC:-1}
-BUILD_TYPE=Release
-
-if [ "$USE_IPO" = "1" ]; then ipo_cmake=On; ipo_expect=True; else ipo_cmake=Off; ipo_expect=False; fi
-if [ "$USE_JEMALLOC" = "1" ]; then jemalloc_cmake=On; else jemalloc_cmake=Off; fi
+BUILD_TYPE=RelWithDebInfo
 
 # upstream's target architecture for release builds (VERSIONS: DEFAULT_ARCHITECTURE)
 arch=$(awk '$1=="DEFAULT_ARCHITECTURE" {gsub(/"/,"",$2); print $2}' "$SRC/VERSIONS" 2>/dev/null || true)
@@ -50,16 +41,6 @@ arch=${arch:-sandy-bridge}
 mkdir -p "$BUILD" "$DESTDIR"
 cd "$BUILD"
 rm -f "$DESTDIR/build-info.json"
-
-linker_flags="-Wl,--build-id=sha1 -fno-stack-protector"
-shared_linker_flags=""
-if [ "$USE_LLD" = "1" ]; then
-  # fail loudly if the toolchain cannot link with lld at all
-  printf 'int main(void){return 0;}\n' | /usr/bin/clang -fuse-ld=lld -x c - -o /tmp/lld-check
-  rm -f /tmp/lld-check
-  linker_flags="$linker_flags -fuse-ld=lld"
-  shared_linker_flags="-fuse-ld=lld"
-fi
 
 cmake "$SRC" \
   -DCMAKE_C_COMPILER=/usr/bin/clang \
@@ -76,15 +57,16 @@ cmake "$SRC" \
   -DCMAKE_LIBRARY_PATH="/opt/lib64;/opt/lib" \
   -DOPENSSL_ROOT_DIR=/opt \
   -DTARGET_ARCHITECTURE="$arch" \
-  -DUSE_IPO=$ipo_cmake \
-  -DUSE_JEMALLOC=$jemalloc_cmake \
-  -DCMAKE_EXE_LINKER_FLAGS="$linker_flags" \
-  -DCMAKE_SHARED_LINKER_FLAGS="$shared_linker_flags" \
+  -DUSE_JEMALLOC=On \
+  -DUSE_MINIMAL_DEBUGINFO=On \
+  -DCMAKE_EXE_LINKER_FLAGS="-Wl,--build-id=sha1 -fno-stack-protector -fuse-ld=lld" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld" \
   -DCMAKE_C_FLAGS="-fno-stack-protector" \
   -DCMAKE_CXX_FLAGS="-fno-stack-protector" 2>&1 | tee cmake-configure.log
 
-grep -q "IPO_ENABLED: $ipo_expect" cmake-configure.log || {
-  echo "build-arangodb: CMake did not configure IPO_ENABLED: $ipo_expect" >&2
+# upstream builds with LTO; fail if the configuration did not turn it on
+grep -q "IPO_ENABLED: True" cmake-configure.log || {
+  echo "build-arangodb: CMake did not configure IPO_ENABLED: True" >&2
   exit 1
 }
 
@@ -128,8 +110,9 @@ if [ -d "$jsdir" ]; then
     && rm -f JS_FILES.txt)
 fi
 
-# Strip the executables like upstream's installTargets does
-strip "$DESTDIR/usr/sbin/arangod"
+# Strip like upstream's release packaging (packageStripExceptArangod): arangod
+# keeps its minimal debug info (readable backtraces), the other executables
+# are stripped.
 for f in arangoimport arangosh arangovpack arangoexport arangobench arangodump arangorestore arangobackup; do
   if [ -f "$DESTDIR/usr/bin/$f" ]; then strip "$DESTDIR/usr/bin/$f"; fi
 done
@@ -152,10 +135,7 @@ UPSTREAM_SHA=$(git -C "$SRC" rev-parse HEAD) \
 BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
 CLANG_VERSION=$(/usr/bin/clang --version | head -n1) \
 CMAKE_VERSION=$(cmake --version | head -n1) \
-LINKER=$([ "$USE_LLD" = "1" ] && echo lld || echo default) \
 STARTER_REV=$starter_rev \
-IPO=$ipo_expect \
-JEMALLOC=$([ "$USE_JEMALLOC" = "1" ] && echo true || echo false) \
 ARCH_TARGET=$arch \
 BUILD_TYPE=$BUILD_TYPE \
 python3 - "$DESTDIR/build-info.json" <<'PY'
@@ -170,12 +150,13 @@ info = {
     "toolchain": {
         "compiler": os.environ["CLANG_VERSION"],
         "cmake": os.environ["CMAKE_VERSION"],
-        "linker": os.environ["LINKER"],
+        "linker": "lld",
         "buildType": os.environ["BUILD_TYPE"],
         "targetArchitecture": os.environ["ARCH_TARGET"],
+        "minimalDebugInfo": True,
         "static": True,
-        "ipo": os.environ["IPO"] == "True",
-        "jemalloc": os.environ["JEMALLOC"] == "true",
+        "ipo": True,
+        "jemalloc": True,
     },
 }
 with open(sys.argv[1], "w") as f:

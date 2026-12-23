@@ -24,9 +24,9 @@ Recipe source: upstream's Oskar, branch `release/arangodb-3.11.14` (`scripts/bui
 | Compiler / linker | clang 16.0.6, lld | same |
 | Executables | static (`STATIC_EXECUTABLES=On`), prefix `/` | same; the build fails if `arangod` is dynamic |
 | Edition | Community and Enterprise | Community only |
-| LTO / jemalloc | on (IPO AUTO, jemalloc On) | on (`USE_IPO=1`, `USE_JEMALLOC=1` in `build.config`) |
+| LTO / jemalloc | on (IPO AUTO, jemalloc On) | on (fixed in `build-arangodb.sh`; validation fails if `arangod --version` does not report `ipo: true` and `jemalloc: true`) |
 | Target architecture | `DEFAULT_ARCHITECTURE` from upstream `VERSIONS` | same (read at build time) |
-| Build type | `RelWithDebInfo`, `-g1` minimal debug info | **`Release`, no debug info** (deliberate; also `-fomit-frame-pointer` instead of `-fno-omit-frame-pointer`) |
+| Build type | `RelWithDebInfo`, `-g1` minimal debug info; every executable but `arangod` stripped | same (`USE_MINIMAL_DEBUGINFO=On`); `arangod` is about 160 MB because it keeps the debug info |
 | Runtime base | Alpine, flattened, `ENV GLIBCXX_FORCE_NEW=1`, no `VOLUME`, no `arangodb` user | same |
 | Entrypoint | upstream `entrypoint.sh` (`#!/bin/sh`) | our `docker-entrypoint.sh` (needs bash, installed) |
 | Extras in the install tarball | ArangoDB starter (`/usr/bin/arangodb`), rclone | starter, same revision (`STARTER_REV` in upstream's `VERSIONS`), downloaded at build time; rclone not included (Hot Backup is Enterprise-only) |
@@ -61,7 +61,6 @@ Edit `build.config` and push to `buildImage` (the push must change one of: `buil
 ARANGO_TAG=v3.11.14.6   # exact upstream tag
 BUILD_TIMEOUT=60m       # per stage; 60m for first tests, 280m recommended for real builds (max 310m)
 BUILD_JOBS=4            # clamped to runner CPUs and RAM/3 GB
-USE_LLD=1               # 0 = default linker (use if the link step fails under lld)
 ```
 
 ```bash
@@ -84,7 +83,7 @@ gh run watch                                   # follow the run
 | anything else | job fails; nothing is published; ccache is still saved |
 | `124` in stage 4 | run fails with "build incomplete"; ccache is saved |
 
-Only ccache survives between stages. The CMake build directory (`/mnt/...` or `~/arangodb-ci/build`) is **not** persisted, so every stage re-runs
+Only ccache survives between stages. The CMake build directory (`~/arangodb-ci/build`) is **not** persisted, so every stage re-runs
 `cmake` and `make` and ccache supplies the already-compiled objects; objects are replayed from cache, not rebuilt.
 A dist image is never pushed unless make exited 0, the install tree was verified, and validation passed.
 
@@ -108,9 +107,7 @@ gh cache list --key ccache-                # saved ccache entries and sizes
 ```
 
 Each stage has a "Diagnostics" step (runs even after failure or timeout) with `df -h`, `df -i`, `du` of the build dir, dist and ccache,
-`docker system df` and `ccache -s`. The "Choose build directory" step prints free space on `/` and `/mnt` after the cleanup and uses whichever has more
-(needs >= 20 GB on `/mnt` or >= 30 GB on `/`). "No space left on device" in the compile log: compare these numbers; free more with the cleanup list in
-`compile-stage.yml`, or reduce `BUILD_JOBS`.
+`docker system df` and `ccache -s`. The "Check disk and choose parallelism" step prints free disk, CPUs and RAM and fails below 30 GB free. "No space left on device" in the compile log: compare these numbers, or reduce `BUILD_JOBS`.
 
 ### Find the dist image and package the final image
 
@@ -143,7 +140,7 @@ It first checks that the dist image can be pulled and contains `usr/sbin/arangod
 
 ### Limits
 
-- Standard runner (public repo): 4 vCPU, 16 GB RAM, about 14 GB SSD (`/mnt`) plus the root disk; 6 h per job. Private repos get fewer resources.
+- A runner needs about 30 GB free disk and 3 GB RAM per compile job; 6 h per job. A standard GitHub-hosted runner for a public repo has 4 vCPU and 16 GB RAM; the disk size depends on the runner (the last run showed 145 GB).
 - Actions cache: 10 GB per repo; the ccache for this build must stay below that (and below `CCACHE_MAXSIZE`).
 - Not measured yet: build tree size, ccache size for a full build and total stages needed. Read them from the first run's diagnostics.
 

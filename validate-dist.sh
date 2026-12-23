@@ -2,13 +2,11 @@
 # Validate a staged ArangoDB install tree (DESTDIR) inside a clean Alpine
 # runtime (the base of the final image): layout, version, startup and a few
 # basic DB operations. The binaries are static, so no extra libraries are needed.
-# Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14> [expected-ipo: true|false] [expected-jemalloc: true|false]
+# Usage: validate-dist.sh <dist-dir> <expected-version, e.g. 3.11.14>
 # bash and curl must be installed (apk add bash curl numactl).
 set -euo pipefail
 DIST=${1:?usage: $0 <dist-dir> <expected-version>}
 EXPECTED=${2:?usage: $0 <dist-dir> <expected-version>}
-EXPECT_IPO=${3:-}
-EXPECT_JEMALLOC=${4:-}
 PORT=18529
 WORK=$(mktemp -d)
 pid=
@@ -44,12 +42,10 @@ echo "$ver"
 echo "$ver" | grep -q "$EXPECTED" || fail "arangod --version does not contain $EXPECTED"
 arangosh --version | head -n 3
 arangodb --version || fail "the starter (arangodb) does not run"
-if [ -n "$EXPECT_IPO" ]; then
-  arangod --version | grep -q "^ipo: $EXPECT_IPO" || fail "arangod reports a different ipo setting than expected ($EXPECT_IPO)"
-fi
-if [ -n "$EXPECT_JEMALLOC" ]; then
-  arangod --version | grep -q "^jemalloc: $EXPECT_JEMALLOC" || fail "arangod reports a different jemalloc setting than expected ($EXPECT_JEMALLOC)"
-fi
+# the official build has LTO and jemalloc on; so must this one
+for opt in ipo jemalloc; do
+  arangod --version | grep -q "^$opt: true" || fail "arangod does not report '$opt: true'"
+done
 
 echo "== startup and basic operations =="
 mkdir -p "$WORK/data" "$WORK/apps"
