@@ -1,12 +1,29 @@
-name: Build and Publish ArangoDB Docker Image
+name: Package and Publish ArangoDB Docker Image
 
 on:
+  workflow_call:
+    inputs:
+      arango-tag:
+        type: string
+        required: true
+      dist-image:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      custom-image-name:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       arango-tag:
-        description: "ArangoDB version tag to build the image"
+        description: "ArangoDB upstream tag (sets ARANGO_VERSION in the image)"
         required: true
-        default: "3.11.14"
+        default: "v3.11.14.6"
+      dist-image:
+        description: "Prebuilt dist image from Oskar, e.g. ghcr.io/<org>/arangodb-build:v3.11.14.6-p1a2b3c4"
+        required: true
       tag:
         description: "Tag for the Docker image"
         required: true
@@ -14,7 +31,11 @@ on:
       custom-image-name:
         description: "Custom name for the Docker image"
         required: true
-        default: "arangodb-source"
+        default: "arangodb"
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   docker:
@@ -24,7 +45,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build & Publish ArangoDB Image
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check that the dist image is pullable and has the install tree
+        env:
+          DIST_IMAGE: ${{ inputs.dist-image }}
+        run: |
+          docker pull "$DIST_IMAGE"
+          docker run --rm --entrypoint sh "$DIST_IMAGE" -c 'test -x /opt/arangodb-dist/usr/sbin/arangod && test -f /opt/arangodb-dist/build-info.json && cat /opt/arangodb-dist/build-info.json'
+
+      - name: Package & Publish ArangoDB Image
         uses: netcracker/qubership-workflow-hub/actions/docker-action@main
         with:
           ref: ${{ github.ref }}
@@ -33,6 +68,7 @@ jobs:
           tags: "${{ inputs.tag }}"
           build-args: |
             TAG=${{ inputs.arango-tag }}
+            BUILD_IMAGE=${{ inputs.dist-image }}
           dry-run: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

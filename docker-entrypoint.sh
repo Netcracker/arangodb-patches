@@ -125,7 +125,6 @@ if [ "$1" = 'arangod' ]; then
             ARANGO_UP=1
 
             $NUMACTL arangosh \
-                --config /tmp/arangod.conf \
                 --server.endpoint=tcp://127.0.0.1:$ARANGO_INIT_PORT \
                 --server.authentication false \
                 --javascript.execute-string "db._version()" \
