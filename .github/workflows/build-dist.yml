@@ -5,7 +5,7 @@ name: Compile ArangoDB dist image
 # runs only if the previous one stopped by its timeout (exit 124). The stage that
 # finishes the build validates and pushes ghcr.io/<owner>/arangodb-build:<tag>-p<sha7>.
 #
-# Works entirely from the buildImage branch: the push trigger uses the workflow
+# Works from any branch (buildImage while this is in development): the push trigger uses the workflow
 # file at the pushed commit, and compile-stage.yml is called by relative path
 # (same commit), so nothing has to exist on the default branch.
 # Settings (tag, timeout, jobs, linker) live in build.config; editing it and
@@ -15,7 +15,7 @@ name: Compile ArangoDB dist image
 
 on:
   push:
-    branches: [buildImage]
+    branches: [main, buildImage]
     paths:
       - build.config
       - patches/**
@@ -63,19 +63,48 @@ jobs:
         env:
           IN_TAG: ${{ inputs.arango-tag }}
           IN_TIMEOUT: ${{ inputs.build-timeout }}
+          ON_DEFAULT_BRANCH: ${{ github.ref_name == github.event.repository.default_branch }}
+          BEFORE: ${{ github.event.before }}
         run: |
           get() { { grep -E "^$1=" build.config || true; } | tail -n1 | cut -d= -f2- | tr -d '\r[:space:]'; }
           tag=${IN_TAG:-$(get ARANGO_TAG)}
           timeout=${IN_TIMEOUT:-$(get BUILD_TIMEOUT)}; timeout=${timeout:-280m}
           jobs=$(get BUILD_JOBS); jobs=${jobs:-4}
+          # Final image tag:
+          #   default branch, IMAGE_VERSION edited by this push -> <IMAGE_VERSION>        (release)
+          #   default branch, otherwise                          -> <IMAGE_VERSION>-<branch>-<sha7>
+          #   any other branch                                   -> <branch>-<sha7>
+          # so a dev run can never overwrite a release tag.
+          branch=$(echo "$GITHUB_REF_NAME" | sed -e 's/[^0-9A-Za-z._-]/-/g' -e 's/^[-.]*//')
+          branch=${branch:0:100}
+          sha7=${GITHUB_SHA::7}
+          if [ "$ON_DEFAULT_BRANCH" = "true" ]; then
+            cur=$(get IMAGE_VERSION)
+            [ -n "$cur" ] || { echo "::error::IMAGE_VERSION is empty in build.config; it is required on the default branch"; exit 1; }
+            known=0; prev=""
+            if [ -n "${BEFORE//0/}" ] && git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
+              known=1
+              prev=$(git show "$BEFORE:build.config" 2>/dev/null | { grep -E '^IMAGE_VERSION=' || true; } | tail -n1 | cut -d= -f2- | tr -d '\r[:space:]')
+            fi
+            if [ "$known" = "1" ] && [ "$cur" != "$prev" ]; then
+              imgver="$cur"
+              echo "IMAGE_VERSION changed ('$prev' -> '$cur'): publishing the release tag"
+            else
+              imgver="${cur}-${branch}-${sha7}"
+              [ "$known" = "1" ] || echo "::notice::previous commit not available; not publishing the release tag"
+            fi
+          else
+            imgver="${branch}-${sha7}"
+          fi
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::invalid ARANGO_TAG '$tag'"; exit 1; }
           [[ "$timeout" =~ ^[0-9]+m$ ]] || { echo "::error::BUILD_TIMEOUT must look like 280m, got '$timeout'"; exit 1; }
           [ "${timeout%m}" -le 310 ] || { echo "::error::BUILD_TIMEOUT ${timeout} leaves no time to save ccache within the 360m job limit (max 310m)"; exit 1; }
+          [[ "$imgver" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]] || { echo "::error::invalid IMAGE_VERSION '$imgver'"; exit 1; }
           [[ "$jobs" =~ ^[0-9]+$ ]] || { echo "::error::invalid BUILD_JOBS '$jobs'"; exit 1; }
           {
-            echo "arango-tag=$tag"; echo "build-timeout=$timeout"; echo "jobs=$jobs"; echo "image-tag=${tag#v}-nc${GITHUB_SHA::7}"
+            echo "arango-tag=$tag"; echo "build-timeout=$timeout"; echo "jobs=$jobs"; echo "image-tag=$imgver"
           } >> "$GITHUB_OUTPUT"
-          echo "### Build settings: tag \`$tag\`, per-stage timeout \`$timeout\`, jobs $jobs" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Build settings: tag \`$tag\`, per-stage timeout \`$timeout\`, jobs $jobs, final image tag \`$imgver\`" >> "$GITHUB_STEP_SUMMARY"
 
   stage1:
     needs: config
@@ -86,6 +115,7 @@ jobs:
     with:
       stage: "1"
       arango-tag: ${{ needs.config.outputs.arango-tag }}
+      image-tag: ${{ needs.config.outputs.image-tag }}
       build-timeout: ${{ needs.config.outputs.build-timeout }}
       jobs: ${{ needs.config.outputs.jobs }}
 
@@ -99,6 +129,7 @@ jobs:
     with:
       stage: "2"
       arango-tag: ${{ needs.config.outputs.arango-tag }}
+      image-tag: ${{ needs.config.outputs.image-tag }}
       build-timeout: ${{ needs.config.outputs.build-timeout }}
       jobs: ${{ needs.config.outputs.jobs }}
 
@@ -112,6 +143,7 @@ jobs:
     with:
       stage: "3"
       arango-tag: ${{ needs.config.outputs.arango-tag }}
+      image-tag: ${{ needs.config.outputs.image-tag }}
       build-timeout: ${{ needs.config.outputs.build-timeout }}
       jobs: ${{ needs.config.outputs.jobs }}
 
@@ -126,6 +158,7 @@ jobs:
       stage: "4"
       final: true
       arango-tag: ${{ needs.config.outputs.arango-tag }}
+      image-tag: ${{ needs.config.outputs.image-tag }}
       build-timeout: ${{ needs.config.outputs.build-timeout }}
       jobs: ${{ needs.config.outputs.jobs }}
 

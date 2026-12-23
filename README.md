@@ -44,7 +44,7 @@ Recipe source: upstream's Oskar, branch `release/arangodb-3.11.14` (`scripts/bui
      -t <registry>/<org>/arangodb-build:v3.11.14.6-p$(git rev-parse --short=7 HEAD) .
    docker push <registry>/<org>/arangodb-build:v3.11.14.6-p<sha7>
    ```
-3. **Package (GitHub Actions)** - done automatically after a successful compile on `buildImage` (`package` job in `build-dist.yml` calls `build.yml`); or run `build.yml` (workflow_dispatch) with `dist-image` set to the step 2 ref and the final image `tag` (e.g. `3.11.14.6-nc1a2b3c4`).
+3. **Package (GitHub Actions)** - done automatically after a successful compile on `buildImage` (`package` job in `build-dist.yml` calls `build.yml`); or run `build.yml` (workflow_dispatch) with `dist-image` set to the step 2 ref and the final image `tag` (the `IMAGE_VERSION` from `build.config`, e.g. `3.11.14.7`).
 
 ## Compiling on GitHub Actions (from the `buildImage` branch)
 
@@ -61,6 +61,7 @@ Edit `build.config` and push to `buildImage` (the push must change one of: `buil
 ARANGO_TAG=v3.11.14.6   # exact upstream tag
 BUILD_TIMEOUT=60m       # per stage; 60m for first tests, 280m recommended for real builds (max 310m)
 BUILD_JOBS=4            # clamped to runner CPUs and RAM/3 GB
+IMAGE_VERSION=3.11.14.7 # release version of the final image; bump by hand
 ```
 
 ```bash
@@ -118,7 +119,7 @@ The finishing stage prints the image and the exact packaging command in its job 
 gh workflow run build.yml --ref buildImage \
   -f arango-tag=v3.11.14.6 \
   -f dist-image=ghcr.io/<owner>/arangodb-build:v3.11.14.6-p<sha7> \
-  -f tag=3.11.14.6-nc<sha7> -f custom-image-name=arangodb
+  -f tag=<IMAGE_VERSION> -f custom-image-name=arangodb
 ```
 
 `build.yml` already exists on `main`, so GitHub runs the `buildImage` version of it with `--ref buildImage` (or "Use workflow from: buildImage" in the UI).
@@ -150,7 +151,7 @@ The custom identity is the **patch set** — the git SHA of this repo at build t
 Every commit to `patches/` is a new patch set, a new dist image and a new final tag.
 
 - **Dist image** — `arangodb-build:<upstream-tag>-p<patch sha7>`, e.g. `arangodb-build:v3.11.14.6-p1a2b3c4` (one per (upstream tag, patch set) pair).
-- **Final image** — `<upstream version>-nc<patch sha7>`, e.g. `3.11.14.6-nc1a2b3c4`.
+- **Final image** — on `main`: `IMAGE_VERSION` from `build.config` (e.g. `3.11.14.7`, one more than the upstream `3.11.14.6`) **only when the push edits that line**; any other push to `main` publishes `<IMAGE_VERSION>-main-<sha7>`. Every other branch, including `buildImage`, publishes `<branch>-<sha7>` (e.g. `buildImage-3989f5e`; characters not allowed in a tag become `-`). So a dev run never overwrites a release tag. Bump `IMAGE_VERSION` for each release; pushing the same value in a later edit would overwrite that tag.
 - **Binary** — `arangod --version` / `_api/version` report the stock upstream version (`3.11.14-6`); the custom identity is carried by the image tag and `build-info.json` (deliberately no version-string changes, so nothing downstream has to parse a non-stock version).
 - **Provenance** — the final image ships `/opt/arangodb/build-info.json` with upstream tag/SHA, patch set SHA and build time.
 

@@ -20,6 +20,10 @@ on:
       arango-tag:
         type: string
         required: true
+      image-tag:
+        description: "tag of the final image (only used in the job summary)"
+        type: string
+        required: true
       build-timeout:
         type: string
         required: true
@@ -49,6 +53,7 @@ jobs:
     env:
       TAG: ${{ inputs.arango-tag }}
       STAGE: ${{ inputs.stage }}
+      IMAGE_TAG: ${{ inputs.image-tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -255,6 +260,6 @@ jobs:
             echo
             echo "Package the final image (run from a clone of this repo):"
             echo '```'
-            echo "gh workflow run build.yml --ref ${GITHUB_REF_NAME} -f arango-tag=${TAG} -f dist-image=${image} -f tag=${TAG#v}-nc${GITHUB_SHA::7} -f custom-image-name=arangodb"
+            echo "gh workflow run build.yml --ref ${GITHUB_REF_NAME} -f arango-tag=${TAG} -f dist-image=${image} -f tag=${IMAGE_TAG} -f custom-image-name=arangodb"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
